@@ -1,6 +1,6 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """
-Shadayi Turkistan — AI Vision Image & Video Re-Branding & 3-Language Localizer (v2 HD)
+Shadayi Turkistan â€” AI Vision Image & Video Re-Branding & 3-Language Localizer (v2 HD)
 --------------------------------------------------------------------------------------
 Upgrades in v2:
   1. Universal Image Format Normalization: Converts PNG, WebP, RGBA, CMYK, BMP -> clean RGB JPEG
@@ -150,9 +150,9 @@ def call_vision_image_analysis(pil_rgb_img, gemini_key, gemini_model, openrouter
         caption_schema = """,
   "content_type": "news",
   "generated_captions": {
-    "fa": {"title": "تیتر خبری به فارسی", "body": "متن کامل خبر به فارسی", "hashtags": ["#ترکستان_شرقی"]},
-    "ps": {"title": "خبري سرلیک په پښتو", "body": "د خبر بشپړ متن په پښتو", "hashtags": ["#ختیځ_ترکستان"]},
-    "ur": {"title": "اردو میں خبر کی سرخی", "body": "اردو میں مکمل خبر کا متن", "hashtags": ["#مشرقی_ترکستان"]}
+    "fa": {"title": "طھغŒطھط± ط®ط¨ط±غŒ ط¨ظ‡ ظپط§ط±ط³غŒ", "body": "ظ…طھظ† ع©ط§ظ…ظ„ ط®ط¨ط± ط¨ظ‡ ظپط§ط±ط³غŒ", "hashtags": ["#طھط±ع©ط³طھط§ظ†_ط´ط±ظ‚غŒ"]},
+    "ps": {"title": "ط®ط¨ط±ظٹ ط³ط±ظ„غŒع© ظ¾ظ‡ ظ¾عڑطھظˆ", "body": "ط¯ ط®ط¨ط± ط¨ط´ظ¾ع“ ظ…طھظ† ظ¾ظ‡ ظ¾عڑطھظˆ", "hashtags": ["#ط®طھغŒعپ_طھط±ع©ط³طھط§ظ†"]},
+    "ur": {"title": "ط§ط±ط¯ظˆ ظ…غŒع؛ ط®ط¨ط± ع©غŒ ط³ط±ط®غŒ", "body": "ط§ط±ط¯ظˆ ظ…غŒع؛ ظ…ع©ظ…ظ„ ط®ط¨ط± ع©ط§ ظ…طھظ†", "hashtags": ["#ظ…ط´ط±ظ‚غŒ_طھط±ع©ط³طھط§ظ†"]}
   }"""
 
     prompt = f"""Analyze this news graphic/image carefully for automated localization into Persian/Dari (fa), Pashto (ps), and Urdu (ur), modesty privacy blur, and brand logo replacement.
@@ -164,16 +164,16 @@ All bounding boxes MUST be integer coordinates [ymin, xmin, ymax, xmax] scaled f
    - If ANY woman/female person has uncovered hair / bare head (not wearing a hijab/headscarf covering her hair), add a bounding box [ymin, xmin, ymax, xmax] with "part": "head_face_neck" that generously covers her ENTIRE hair, face, and neck together.
    - If ANY woman/female person has an open/low neckline, exposed chest, collarbone, or cleavage area, add a bounding box [ymin, xmin, ymax, xmax] with "part": "chest_neckline" covering that exposed chest/neckline area.
    - Do NOT add modesty_blur_regions for men, and do NOT blur the face of a woman who is wearing a proper hijab/headscarf covering her hair (unless her chest/neckline is open, in which case only include "chest_neckline").
-3. "text_regions": Detect ALL added news headline banners, colored or gradient headline strips across photos (such as purple/blue/red/black headline bars with Uyghur/Arabic/Turkish yellow or white text!), red news summary cards, quote overlays, and category badges (like "مۇھىم خەۋەر")!
-   - IMPORTANT: ALWAYS include ANY Uyghur (ئۇيغۇرچە), Arabic, or Turkish headline banner/strip/card added onto the image (even if placed over a movie poster or photograph!) and set "is_template_graphic_text": true!
+3. "text_regions": Detect ALL added news headline banners, colored or gradient headline strips across photos (such as purple/blue/red/black headline bars with Uyghur/Arabic/Turkish yellow or white text!), red news summary cards, quote overlays, and category badges (like "ظ…غ‡ع¾ظ‰ظ… ط®غ•غ‹غ•ط±")!
+   - IMPORTANT: ALWAYS include ANY Uyghur (ط¦غ‡ظٹط؛غ‡ط±ع†غ•), Arabic, or Turkish headline banner/strip/card added onto the image (even if placed over a movie poster or photograph!) and set "is_template_graphic_text": true!
    - Only exclude tiny physical background scene text in other languages (such as small Chinese movie poster credits, street signs, or podium plaques).
    - Do NOT include logos or website URLs in text_regions.
    - Set "box_2d": [ymin, xmin, ymax, xmax] covering 100% of the letters inside that banner/box/badge: from the TOP of the FIRST line to the BOTTOM of the LAST line (multi-line cards often have 4-6 lines - never cut off the last line!). Prefer the full card/banner rectangle.
    - "original_text" must contain ALL lines, and each translation must translate ALL lines completely.
    - Translate each region completely and naturally into journalistic:
-     * "fa": Persian / Dari (فارسی / دری)
-     * "ps": Pashto (پښتو)
-     * "ur": Urdu (اردو)
+     * "fa": Persian / Dari (ظپط§ط±ط³غŒ / ط¯ط±غŒ)
+     * "ps": Pashto (ظ¾عڑطھظˆ)
+     * "ur": Urdu (ط§ط±ط¯ظˆ)
 4. "new_logo_box": Recommend [ymin, xmin, ymax, xmax] to place our new brand logo (if an old corner/header logo was detected, place it in that exact header/corner area; otherwise pick a clean top-left or top-right corner away from faces and headline banners).
 {"5. Set 'content_type' to 'article' if this is an opinion/commentary/essay piece, else 'news', and generate full journalistic post titles, bodies, and hashtags in 'generated_captions'." if need_caption else ""}
 
@@ -607,9 +607,9 @@ def apply_feathered_modesty_blur(pil_img, modesty_regions):
         if px:
             x1, y1, x2, y2 = px
             bw, bh = x2 - x1, y2 - y1
-            # Expand slightly (~10%) so hair edges, neck sides, and neckline are comfortably covered
-            ex = int(round(bw * 0.10))
-            ey = int(round(bh * 0.10))
+            # Expand (~15%) so hair edges, neck sides, and neckline are comfortably covered
+            ex = int(round(bw * 0.15))
+            ey = int(round(bh * 0.12))
             nx1 = max(0, x1 - ex)
             ny1 = max(0, y1 - ey)
             nx2 = min(w, x2 + ex)
@@ -622,14 +622,19 @@ def apply_feathered_modesty_blur(pil_img, modesty_regions):
     # Group regions by similar scale or process seamlessly on unified image
     # Note: adjacent head_face_neck + chest_neckline boxes fuse together when drawn onto a shared mask!
     avg_dim = float(np.mean([min(b[2] - b[0], b[3] - b[1]) for b in valid_px_boxes]))
-    # ~30% aesthetic soft-focus lens blur calibrated proportionally to subject size
-    blur_radius = max(5.5, min(26.0, avg_dim * 0.095))
-    feather_radius = max(10.0, min(48.0, avg_dim * 0.26))
+    long_side = float(max(w, h))
+    # CONSISTENT standard-strength blur: never weaker than ~2.2% of the image size,
+    # so small/tight AI boxes no longer produce a faint, washed-out blur.
+    blur_radius = max(16.0, min(36.0, max(avg_dim * 0.13, long_side * 0.022)))
+    feather_radius = max(12.0, min(40.0, max(avg_dim * 0.16, long_side * 0.014)))
 
     mask = Image.new("L", (w, h), 0)
     mdraw = ImageDraw.Draw(mask)
+    # Grow each ellipse outward by the feather width so the WHOLE face/hair/neck stays at
+    # full blur strength and only the outer rim fades smoothly into the photo.
+    grow = int(round(feather_radius * 0.9))
     for nx1, ny1, nx2, ny2 in valid_px_boxes:
-        mdraw.ellipse([nx1, ny1, nx2, ny2], fill=255)
+        mdraw.ellipse([max(0, nx1 - grow), max(0, ny1 - grow), min(w, nx2 + grow), min(h, ny2 + grow)], fill=255)
 
     # Wide Gaussian feathering makes the blur boundary melt smoothly into the photo!
     feathered_mask = mask.filter(ImageFilter.GaussianBlur(radius=feather_radius))
@@ -643,7 +648,7 @@ def apply_feathered_modesty_blur(pil_img, modesty_regions):
 
 def stamp_brand_logo(pil_img, logo_path, new_logo_box, removed_logo_boxes, forbidden_boxes=None):
     """
-    Stamps the HD 866x705 'صدای ترکستان شرقی' logo at ~20% width with crisp UnsharpMask
+    Stamps the HD 866x705 'طµط¯ط§غŒ طھط±ع©ط³طھط§ظ† ط´ط±ظ‚غŒ' logo at ~20% width with crisp UnsharpMask
     and universal contrast glow/shadow so it looks vivid, opaque, and sharp on ANY background!
     """
     if not os.path.exists(logo_path):
@@ -928,9 +933,9 @@ def gemini_upload_and_analyze_video(video_path, gemini_key, gemini_model, articl
         if need_caption:
             caption_schema = """,
   "generated_captions": {
-    "fa": {"title": "تیتر ویدیو به فارسی", "body": "شرح کامل خبر ویدیویی به فارسی", "hashtags": ["#ترکستان_شرقی"]},
-    "ps": {"title": "د ویډیو سرلیک په پښتو", "body": "په پښتو کې د ویډیو بشپړ خبر", "hashtags": ["#ختیځ_ترکستان"]},
-    "ur": {"title": "اردو میں ویڈیو کی سرخی", "body": "اردو میں ویڈیو خبر کی مکمل تفصیل", "hashtags": ["#مشرقی_ترکستان"]}
+    "fa": {"title": "طھغŒطھط± ظˆغŒط¯غŒظˆ ط¨ظ‡ ظپط§ط±ط³غŒ", "body": "ط´ط±ط­ ع©ط§ظ…ظ„ ط®ط¨ط± ظˆغŒط¯غŒظˆغŒغŒ ط¨ظ‡ ظپط§ط±ط³غŒ", "hashtags": ["#طھط±ع©ط³طھط§ظ†_ط´ط±ظ‚غŒ"]},
+    "ps": {"title": "ط¯ ظˆغŒع‰غŒظˆ ط³ط±ظ„غŒع© ظ¾ظ‡ ظ¾عڑطھظˆ", "body": "ظ¾ظ‡ ظ¾عڑطھظˆ ع©غگ ط¯ ظˆغŒع‰غŒظˆ ط¨ط´ظ¾ع“ ط®ط¨ط±", "hashtags": ["#ط®طھغŒعپ_طھط±ع©ط³طھط§ظ†"]},
+    "ur": {"title": "ط§ط±ط¯ظˆ ظ…غŒع؛ ظˆغŒعˆغŒظˆ ع©غŒ ط³ط±ط®غŒ", "body": "ط§ط±ط¯ظˆ ظ…غŒع؛ ظˆغŒعˆغŒظˆ ط®ط¨ط± ع©غŒ ظ…ع©ظ…ظ„ طھظپطµغŒظ„", "hashtags": ["#ظ…ط´ط±ظ‚غŒ_طھط±ع©ط³طھط§ظ†"]}
   }"""
 
         prompt = f"""Watch this news video carefully from start to finish for automated video localization and brand logo replacement.
@@ -1165,9 +1170,9 @@ def html_escape(s):
 
 def build_caption_from_generated(lang, gen_obj, content_type="news"):
     meta = {
-        "fa": ("🇮🇷", "#مقاله" if content_type == "article" else "#اخبار", "⬇️ متن کامل خبر در پیام بعدی ⬇️"),
-        "ps": ("🇦🇫", "#لیکنه" if content_type == "article" else "#خبرونه", "⬇️ بشپړ خبر په لاندې پیغام کې ⬇️"),
-        "ur": ("🇵🇰", "#مضمون" if content_type == "article" else "#خبریں", "⬇️ مکمل خبر اگلے پیغام میں ⬇️"),
+        "fa": ("ًں‡®ًں‡·", "#ظ…ظ‚ط§ظ„ظ‡" if content_type == "article" else "#ط§ط®ط¨ط§ط±", "â¬‡ï¸ڈ ظ…طھظ† ع©ط§ظ…ظ„ ط®ط¨ط± ط¯ط± ظ¾غŒط§ظ… ط¨ط¹ط¯غŒ â¬‡ï¸ڈ"),
+        "ps": ("ًں‡¦ًں‡«", "#ظ„غŒع©ظ†ظ‡" if content_type == "article" else "#ط®ط¨ط±ظˆظ†ظ‡", "â¬‡ï¸ڈ ط¨ط´ظ¾ع“ ط®ط¨ط± ظ¾ظ‡ ظ„ط§ظ†ط¯غگ ظ¾غŒط؛ط§ظ… ع©غگ â¬‡ï¸ڈ"),
+        "ur": ("ًں‡µًں‡°", "#ظ…ط¶ظ…ظˆظ†" if content_type == "article" else "#ط®ط¨ط±غŒع؛", "â¬‡ï¸ڈ ظ…ع©ظ…ظ„ ط®ط¨ط± ط§ع¯ظ„غ’ ظ¾غŒط؛ط§ظ… ظ…غŒع؛ â¬‡ï¸ڈ"),
     }[lang]
     full_site, _ = LANG_SITE_URLS.get(lang, LANG_SITE_URLS["fa"])
     title = html_escape(gen_obj.get("title") or "")
@@ -1177,7 +1182,7 @@ def build_caption_from_generated(lang, gen_obj, content_type="news"):
         (html_escape(t) if str(t).startswith("#") else f"#{html_escape(str(t).replace(' ', '_'))}")
         for t in (gen_obj.get("hashtags") or []) if str(t).strip()
     )
-    site_line = f'🌐 <a href="{full_site}">{full_site}</a>'
+    site_line = f'ًںŒگ <a href="{full_site}">{full_site}</a>'
     footer = "\n\n".join(x for x in [site_line, tags] if x)
     full_html = f"{meta[0]} <b>{title}</b>\n{cat_tag}\n\n{body}\n\n{footer}"
     short_html = f"{meta[0]} <b>{title}</b>\n{cat_tag}\n\n{body[:440]}\n\n{site_line}\n\n{meta[2]}"
