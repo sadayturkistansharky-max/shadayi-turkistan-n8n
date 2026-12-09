@@ -504,7 +504,7 @@ def stamp_brand_logo(pil_img, logo_path, new_logo_box, removed_logo_boxes, forbi
     logo = Image.open(logo_path).convert("RGBA")
     w, h = pil_img.size
 
-    target_w = max(125, min(285, int(round(w * 0.20))))
+    target_w = max(84, min(195, int(round(w * 0.135))))
     target_h = int(round(logo.height * (target_w / float(logo.width))))
 
     px_box = None
@@ -531,10 +531,10 @@ def stamp_brand_logo(pil_img, logo_path, new_logo_box, removed_logo_boxes, forbi
                 dest_y = max(4, fy1 - target_h - 4)
 
     logo_resized = logo.resize((target_w, target_h), Image.Resampling.LANCZOS)
-    # Sharpen RGB channels slightly after downscaling for ultra-crisp calligraphy edges
+    # Sharpen RGB channels cleanly after downscaling for razor-crisp small calligraphy edges
     r_ch, g_ch, b_ch, a_ch = logo_resized.split()
     rgb_sharp = Image.merge("RGB", (r_ch, g_ch, b_ch)).filter(
-        ImageFilter.UnsharpMask(radius=1.1, percent=135, threshold=2)
+        ImageFilter.UnsharpMask(radius=0.9, percent=145, threshold=1)
     )
     sr, sg, sb = rgb_sharp.split()
     logo_resized = Image.merge("RGBA", (sr, sg, sb, a_ch))
@@ -545,16 +545,16 @@ def stamp_brand_logo(pil_img, logo_path, new_logo_box, removed_logo_boxes, forbi
 
     base_rgba = pil_img.convert("RGBA")
     if mean_lum > 95.0:
-        # Crisp dark contrast halo + drop shadow so yellow & cyan pop vividly on bright/photo backgrounds
-        halo_a = a_ch.filter(ImageFilter.MaxFilter(3)).filter(ImageFilter.GaussianBlur(radius=2.2))
+        # Tight crisp dark drop-shadow so yellow & cyan pop cleanly without blurry halo
+        halo_a = a_ch.filter(ImageFilter.GaussianBlur(radius=1.6))
         shadow = Image.new("RGBA", logo_resized.size, (6, 14, 34, 0))
-        shadow.putalpha(halo_a.point(lambda p: min(235, int(p * 0.86))))
-        base_rgba.alpha_composite(shadow, dest=(dest_x, dest_y + 1))
+        shadow.putalpha(halo_a.point(lambda p: min(220, int(p * 0.82))))
+        base_rgba.alpha_composite(shadow, dest=(dest_x + 1, dest_y + 1))
     else:
-        # Subtle soft light rim + drop shadow on very dark backgrounds so 3D microphone edges shine
-        rim_a = a_ch.filter(ImageFilter.GaussianBlur(radius=2.5))
+        # Tight subtle edge separation on very dark backgrounds
+        rim_a = a_ch.filter(ImageFilter.GaussianBlur(radius=1.5))
         rim = Image.new("RGBA", logo_resized.size, (255, 255, 255, 0))
-        rim.putalpha(rim_a.point(lambda p: min(75, int(p * 0.24))))
+        rim.putalpha(rim_a.point(lambda p: min(55, int(p * 0.18))))
         base_rgba.alpha_composite(rim, dest=(dest_x, dest_y))
 
     base_rgba.alpha_composite(logo_resized, dest=(dest_x, dest_y))
@@ -921,7 +921,7 @@ def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lan
     filters.append(f"ass='{escaped_ass}'")
 
     base_chain = ",".join(filters) if filters else "null"
-    logo_w = max(105, min(260, int(round(vw * 0.19))))
+    logo_w = max(76, min(185, int(round(vw * 0.13))))
     corner = meta.get("new_logo_corner", "top_left")
     ov_x = f"{int(vw * 0.03)}" if corner != "top_right" else f"W-w-{int(vw * 0.03)}"
     ov_y = f"{int(vh * 0.022)}"
