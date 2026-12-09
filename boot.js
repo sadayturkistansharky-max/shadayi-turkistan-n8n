@@ -10,7 +10,7 @@ const { spawn, spawnSync } = require('child_process');
 const N8N_DIR = process.env.N8N_USER_FOLDER || '/home/node/.n8n';
 const TEMPLATES_DIR = '/home/node/workflows-templates';
 const STATE_FILE = path.join(N8N_DIR, 'translator_state_v2.json');
-const BOOTSTRAP_MARKER = path.join(N8N_DIR, '.workflows_bootstrapped_v2');
+const BOOTSTRAP_MARKER = path.join(N8N_DIR, '.workflows_bootstrapped_v3');
 
 function ensureEnvDefaults() {
   const port = process.env.PORT || process.env.N8N_PORT || '7860';
@@ -34,6 +34,7 @@ function ensureEnvDefaults() {
     if (!process.env.WEBHOOK_URL.endsWith('/')) {
       process.env.WEBHOOK_URL += '/';
     }
+    process.env.N8N_WEBHOOK_URL = process.env.WEBHOOK_URL;
     process.env.N8N_EDITOR_BASE_URL = process.env.WEBHOOK_URL;
   }
 
@@ -41,7 +42,7 @@ function ensureEnvDefaults() {
   process.env.N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS = 'true';
   process.env.N8N_BLOCK_ENV_ACCESS_IN_NODE = 'false';
   process.env.NODE_FUNCTION_ALLOW_BUILTIN = '*';
-  process.env.N8N_RUNNERS_ENABLED = 'false';
+  delete process.env.N8N_RUNNERS_ENABLED;
   process.env.N8N_DIAGNOSTICS_ENABLED = 'false';
   process.env.N8N_PERSONALIZATION_ENABLED = 'false';
   process.env.EXECUTIONS_DATA_PRUNE = 'true';
@@ -96,16 +97,20 @@ function runN8nCli(args) {
 function bootstrapWorkflowsIfNeeded() {
   fs.mkdirSync(N8N_DIR, { recursive: true });
   if (process.env.DB_TYPE !== 'postgresdb' && !fs.existsSync(BOOTSTRAP_MARKER)) {
-    console.log('[Bootstrap] Auto-importing and activating workflows...');
+    console.log('[Bootstrap] Auto-importing and publishing n8n workflows...');
     const wf1 = path.join(TEMPLATES_DIR, '1_telegram_admin_bot.json');
     const wf2 = path.join(TEMPLATES_DIR, '2_news_scraper_translator.json');
     if (fs.existsSync(wf1)) runN8nCli(['import:workflow', `--input=${wf1}`]);
     if (fs.existsSync(wf2)) runN8nCli(['import:workflow', `--input=${wf2}`]);
-    runN8nCli(['update:workflow', '--id=ShadayiAdminBot01', '--active=true']);
-    runN8nCli(['update:workflow', '--id=ShadayiNewsScraper02', '--active=true']);
-    runN8nCli(['update:workflow', '--all', '--active=true']);
+    // n8n 2.x uses publish:workflow --id=<id>; fallback to update:workflow for n8n 1.x
+    if (!runN8nCli(['publish:workflow', '--id=ShadayiAdminBot01'])) {
+      runN8nCli(['update:workflow', '--id=ShadayiAdminBot01', '--active=true']);
+    }
+    if (!runN8nCli(['publish:workflow', '--id=ShadayiNewsScraper02'])) {
+      runN8nCli(['update:workflow', '--id=ShadayiNewsScraper02', '--active=true']);
+    }
     fs.writeFileSync(BOOTSTRAP_MARKER, new Date().toISOString(), 'utf8');
-    console.log('[Bootstrap] Workflows imported and marked Active!');
+    console.log('[Bootstrap] Workflows imported and published Active!');
   }
 }
 
