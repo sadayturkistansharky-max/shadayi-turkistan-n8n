@@ -1,8 +1,9 @@
 /**
- * Pure Node.js Bootstrapper for Shadayi Turkistan n8n Server
- * Works on hardened distroless/Alpine n8n containers without needing curl, apk, or sh utilities.
+ * Lightweight Pure Node.js Bootstrapper for Shadayi Turkistan n8n Server
+ * Engineered for 512MB Free Cloud Containers (Render / Koyeb) + HF Private Dataset Persistence.
  */
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
@@ -10,7 +11,7 @@ const { spawn, spawnSync } = require('child_process');
 const N8N_DIR = process.env.N8N_USER_FOLDER || '/home/node/.n8n';
 const TEMPLATES_DIR = '/home/node/workflows-templates';
 const STATE_FILE = path.join(N8N_DIR, 'translator_state_v2.json');
-const BOOTSTRAP_MARKER = path.join(N8N_DIR, '.workflows_bootstrapped_v3');
+const BOOTSTRAP_MARKER = path.join(N8N_DIR, '.workflows_bootstrapped_v4');
 
 function ensureEnvDefaults() {
   const port = process.env.PORT || process.env.N8N_PORT || '7860';
@@ -34,7 +35,6 @@ function ensureEnvDefaults() {
     if (!process.env.WEBHOOK_URL.endsWith('/')) {
       process.env.WEBHOOK_URL += '/';
     }
-    process.env.N8N_WEBHOOK_URL = process.env.WEBHOOK_URL;
     process.env.N8N_EDITOR_BASE_URL = process.env.WEBHOOK_URL;
   }
 
@@ -42,17 +42,21 @@ function ensureEnvDefaults() {
   process.env.N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS = 'true';
   process.env.N8N_BLOCK_ENV_ACCESS_IN_NODE = 'false';
   process.env.NODE_FUNCTION_ALLOW_BUILTIN = '*';
-  delete process.env.N8N_RUNNERS_ENABLED;
+  // Keep Code nodes in-process so a second 240MB Task Runner process is not spawned on 512MB RAM
+  process.env.N8N_RUNNERS_ENABLED = 'false';
   process.env.N8N_DIAGNOSTICS_ENABLED = 'false';
   process.env.N8N_PERSONALIZATION_ENABLED = 'false';
+  process.env.N8N_VERSION_NOTIFICATIONS_ENABLED = 'false';
+  process.env.N8N_TEMPLATES_ENABLED = 'false';
   process.env.EXECUTIONS_DATA_PRUNE = 'true';
-  process.env.EXECUTIONS_DATA_MAX_AGE = process.env.EXECUTIONS_DATA_MAX_AGE || '72';
-  process.env.EXECUTIONS_DATA_PRUNE_MAX_COUNT = process.env.EXECUTIONS_DATA_PRUNE_MAX_COUNT || '500';
+  process.env.EXECUTIONS_DATA_SAVE_ON_SUCCESS = 'none';
+  process.env.EXECUTIONS_DATA_MAX_AGE = '24';
+  process.env.EXECUTIONS_DATA_PRUNE_MAX_COUNT = '200';
   process.env.GENERIC_TIMEZONE = process.env.GENERIC_TIMEZONE || 'Asia/Urumqi';
   process.env.TZ = process.env.TZ || 'Asia/Urumqi';
 
   if (process.env.RENDER || process.env.KOYEB_SERVICE_NAME) {
-    process.env.NODE_OPTIONS = process.env.NODE_OPTIONS || '--max-old-space-size=384';
+    process.env.NODE_OPTIONS = '--max-old-space-size=320';
   }
 
   if (process.env.DB_TYPE === 'postgresdb') {
@@ -74,7 +78,7 @@ async function restoreStateFromHf() {
     });
     if (res.ok) {
       const txt = await res.text();
-      JSON.parse(txt); // Verify valid JSON
+      JSON.parse(txt);
       fs.mkdirSync(N8N_DIR, { recursive: true });
       fs.writeFileSync(STATE_FILE, txt, 'utf8');
       console.log('[Persist] State restored from HF private dataset!');
@@ -87,9 +91,10 @@ async function restoreStateFromHf() {
 }
 
 function runN8nCli(args) {
+  const cliEnv = Object.assign({}, process.env, { NODE_OPTIONS: '--max-old-space-size=256' });
   const res = spawnSync('n8n', args, {
     stdio: 'inherit',
-    env: process.env,
+    env: cliEnv,
   });
   return res.status === 0;
 }
@@ -97,20 +102,11 @@ function runN8nCli(args) {
 function bootstrapWorkflowsIfNeeded() {
   fs.mkdirSync(N8N_DIR, { recursive: true });
   if (process.env.DB_TYPE !== 'postgresdb' && !fs.existsSync(BOOTSTRAP_MARKER)) {
-    console.log('[Bootstrap] Auto-importing and publishing n8n workflows...');
-    const wf1 = path.join(TEMPLATES_DIR, '1_telegram_admin_bot.json');
-    const wf2 = path.join(TEMPLATES_DIR, '2_news_scraper_translator.json');
-    if (fs.existsSync(wf1)) runN8nCli(['import:workflow', `--input=${wf1}`]);
-    if (fs.existsSync(wf2)) runN8nCli(['import:workflow', `--input=${wf2}`]);
-    // n8n 2.x uses publish:workflow --id=<id>; fallback to update:workflow for n8n 1.x
-    if (!runN8nCli(['publish:workflow', '--id=ShadayiAdminBot01'])) {
-      runN8nCli(['update:workflow', '--id=ShadayiAdminBot01', '--active=true']);
-    }
-    if (!runN8nCli(['publish:workflow', '--id=ShadayiNewsScraper02'])) {
-      runN8nCli(['update:workflow', '--id=ShadayiNewsScraper02', '--active=true']);
-    }
+    console.log('[Bootstrap] Importing and activating both workflows in batch...');
+    runN8nCli(['import:workflow', '--separate', `--input=${TEMPLATES_DIR}`]);
+    runN8nCli(['update:workflow', '--all', '--active=true']);
     fs.writeFileSync(BOOTSTRAP_MARKER, new Date().toISOString(), 'utf8');
-    console.log('[Bootstrap] Workflows imported and published Active!');
+    console.log('[Bootstrap] Workflows imported and marked Active!');
   }
 }
 
@@ -155,7 +151,6 @@ function startBackgroundLoops() {
   const repo = (process.env.HF_STATE_REPO || '').trim();
   const webhookBase = (process.env.WEBHOOK_URL || '').trim();
 
-  // 1. Sync state to HF Private Dataset every 3 minutes when modified
   if (token && repo) {
     let lastHash = '';
     setInterval(async () => {
@@ -186,7 +181,6 @@ function startBackgroundLoops() {
     }, 180 * 1000);
   }
 
-  // 2. External HTTPS Keep-Alive pulse every 8 minutes
   if (webhookBase) {
     setInterval(() => {
       fetch(`${webhookBase}healthz`).catch(() => {});
@@ -196,12 +190,23 @@ function startBackgroundLoops() {
 
 (async () => {
   ensureEnvDefaults();
+  const port = Number(process.env.N8N_PORT || '7860');
+
+  // Hold port open during initial 15s CLI workflow import so Render port-scanner succeeds immediately
+  const preServer = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{"status":"starting"}');
+  });
+  await new Promise(resolve => preServer.listen(port, '0.0.0.0', resolve));
+
   await restoreStateFromHf();
   bootstrapWorkflowsIfNeeded();
 
+  await new Promise(resolve => preServer.close(resolve));
+
   console.log('====================================================');
-  console.log(' Starting Shadayi Turkistan n8n News Translator');
-  console.log(' Port        :', process.env.N8N_PORT);
+  console.log(' Starting Shadayi Turkistan n8n (Lightweight 1.120.4)');
+  console.log(' Port        :', port);
   console.log(' Webhook URL :', process.env.WEBHOOK_URL || '(local)');
   console.log(' HF Backup   :', process.env.HF_STATE_REPO || '(disabled)');
   console.log('====================================================');
@@ -213,10 +218,7 @@ function startBackgroundLoops() {
 
   process.on('SIGTERM', () => child.kill('SIGTERM'));
   process.on('SIGINT', () => child.kill('SIGINT'));
-
-  child.on('exit', (code) => {
-    process.exit(code ?? 0);
-  });
+  child.on('exit', (code) => process.exit(code ?? 0));
 
   waitForHealthAndBindTelegram();
   startBackgroundLoops();

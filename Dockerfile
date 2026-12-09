@@ -1,4 +1,4 @@
-FROM ghcr.io/n8n-io/n8n:latest
+FROM ghcr.io/n8n-io/n8n:1.120.4
 
 COPY --chown=node:node boot.js /home/node/boot.js
 COPY --chown=node:node workflows /home/node/workflows-templates
