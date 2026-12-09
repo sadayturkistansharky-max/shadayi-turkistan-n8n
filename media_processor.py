@@ -193,7 +193,14 @@ Return STRICT JSON only:
 
     errors = []
     if gemini_key:
-        for model in dict.fromkeys([gemini_model or "gemini-3.5-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"]):
+        model_pool = list(dict.fromkeys([
+            gemini_model or "gemini-3.5-flash-lite",
+            "gemini-3.5-flash-lite",
+            "gemini-3.7-flash",
+            "gemini-3.1-flash-lite",
+            "gemini-3.5-flash",
+        ]))
+        for model in model_pool:
             try:
                 payload = json.dumps({
                     "contents": [{
@@ -779,28 +786,40 @@ Return STRICT JSON only:
   ]{caption_schema}
 }}"""
 
-        model = gemini_model or "gemini-3.5-flash"
-        gen_payload = json.dumps({
-            "contents": [{
-                "role": "user",
-                "parts": [
-                    {"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}},
-                    {"text": prompt},
-                ],
-            }],
-            "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
-        }).encode("utf-8")
+        model_pool = list(dict.fromkeys([
+            gemini_model or "gemini-3.5-flash-lite",
+            "gemini-3.5-flash-lite",
+            "gemini-3.7-flash",
+            "gemini-3.1-flash-lite",
+            "gemini-3.5-flash",
+        ]))
+        last_err = None
+        for model in model_pool:
+            try:
+                gen_payload = json.dumps({
+                    "contents": [{
+                        "role": "user",
+                        "parts": [
+                            {"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}},
+                            {"text": prompt},
+                        ],
+                    }],
+                    "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+                }).encode("utf-8")
 
-        _, _, gen_raw = http_request(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(model)}:generateContent?key={urllib.parse.quote(gemini_key)}",
-            method="POST",
-            headers={"Content-Type": "application/json"},
-            data=gen_payload,
-            timeout=140,
-        )
-        gen_obj = json.loads(gen_raw.decode("utf-8"))
-        txt = "".join(p.get("text", "") for p in gen_obj["candidates"][0]["content"]["parts"])
-        return clean_json_response(txt)
+                _, _, gen_raw = http_request(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(model)}:generateContent?key={urllib.parse.quote(gemini_key)}",
+                    method="POST",
+                    headers={"Content-Type": "application/json"},
+                    data=gen_payload,
+                    timeout=140,
+                )
+                gen_obj = json.loads(gen_raw.decode("utf-8"))
+                txt = "".join(p.get("text", "") for p in gen_obj["candidates"][0]["content"]["parts"])
+                return clean_json_response(txt)
+            except Exception as e:
+                last_err = e
+        raise last_err or RuntimeError("All Gemini video models failed")
     finally:
         if file_name:
             try:
