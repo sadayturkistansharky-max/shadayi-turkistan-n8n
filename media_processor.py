@@ -32,6 +32,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+# Acquire single-worker lock BEFORE importing NumPy/PIL/Cairo/Pango so queued processes never double RAM!
+_EARLY_LOCK_HANDLE = None
+if __name__ == "__main__":
+    try:
+        _lock_path = os.path.join(tempfile.gettempdir(), "shadayi_media_processor.lock")
+        _EARLY_LOCK_HANDLE = open(_lock_path, "w")
+        import fcntl
+        fcntl.flock(_EARLY_LOCK_HANDLE.fileno(), fcntl.LOCK_EX)
+    except Exception:
+        pass
+
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -1359,6 +1370,13 @@ def run_job(job_path):
                 for lang in ("fa", "ps", "ur"):
                     if loc.get(lang):
                         localized_per_lang[lang].append(loc[lang])
+                try:
+                    if os.path.exists(in_img):
+                        os.remove(in_img)
+                except Exception:
+                    pass
+                del loc
+                gc.collect()
 
             eff_kind = "album" if len(localized_per_lang["fa"]) >= 2 else "photo"
             for d in deliveries:
@@ -1405,6 +1423,8 @@ def run_job(job_path):
 
 def acquire_process_lock():
     """Serializes media_processor runs on 512MB containers so two parallel cron/webhook jobs never double RAM."""
+    if _EARLY_LOCK_HANDLE is not None:
+        return _EARLY_LOCK_HANDLE
     lock_file = os.path.join(tempfile.gettempdir(), "shadayi_media_processor.lock")
     lf = open(lock_file, "w")
     try:
