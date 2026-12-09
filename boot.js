@@ -178,7 +178,7 @@ function startBackgroundLoops() {
           console.log('[Persist] State backed up to HF dataset.');
         }
       } catch (_) {}
-    }, 180 * 1000);
+    }, 35 * 1000);
   }
 
   if (webhookBase) {

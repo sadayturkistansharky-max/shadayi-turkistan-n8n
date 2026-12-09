@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
 """
-Shadayi Turkistan — AI Vision Image & Video Re-Branding & 3-Language Localizer
-------------------------------------------------------------------------------
-Handles:
-  1. Single Photo / News Graphic Cards (e.g. Istiqlal Haber red cards, quote cards, watermarked photos)
-  2. Multi-Photo Albums (localizes & re-brands every card in the album per language via sendMediaGroup)
-  3. Videos with Burned-in Subtitles & Corner Logos (erases old logo via delogo, covers old burned-in
-     subtitle bar via drawbox, overlays transparent "صدای ترکستان شرقی" logo, and burns HarfBuzz-shaped
-     RTL Persian, Pashto, and Urdu timed subtitles via libass!)
+Shadayi Turkistan — AI Vision Image & Video Re-Branding & 3-Language Localizer (v2 HD)
+--------------------------------------------------------------------------------------
+Upgrades in v2:
+  1. Universal Image Format Normalization: Converts PNG, WebP, RGBA, CMYK, BMP -> clean RGB JPEG
+     in memory before Vision API calls (eliminates all PNG/WebP mimeType 400 errors!).
+  2. Gradient & Multi-Color Banner Support: Column-wise local background reconstruction handles
+     solid red cards, slanted badges, AND purple-to-blue gradient headline strips with white or
+     golden-yellow Uyghur/Arabic/Turkish text.
+  3. High-Definition Vivid Logo Stamping: Full-resolution 866x705 opaque master logo, 20% width,
+     universal contrast glow/shadow for both dark & light backgrounds, UnsharpMask crispness, and
+     4:4:4 full-chroma JPEG encoding (quality=96, subsampling=0).
+  4. Official Language Website Branding on Media & Text:
+     - fa: https://sadaye-turkistansharqi.com/fa  (sadaye-turkistansharqi.com/fa)
+     - ps: https://sadaye-turkistansharqi.com/ps  (sadaye-turkistansharqi.com/ps)
+     - ur: https://sadaye-turkistansharqi.com/ur  (sadaye-turkistansharqi.com/ur)
 """
 
 import base64
+import io
 import json
 import os
 import re
@@ -41,6 +49,12 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_LOGO_PATH = os.path.join(SCRIPT_DIR, "assets", "shadayi_logo.png")
 if not os.path.exists(DEFAULT_LOGO_PATH) and os.path.exists("/home/node/assets/shadayi_logo.png"):
     DEFAULT_LOGO_PATH = "/home/node/assets/shadayi_logo.png"
+
+LANG_SITE_URLS = {
+    "fa": ("https://sadaye-turkistansharqi.com/fa", "sadaye-turkistansharqi.com/fa"),
+    "ps": ("https://sadaye-turkistansharqi.com/ps", "sadaye-turkistansharqi.com/ps"),
+    "ur": ("https://sadaye-turkistansharqi.com/ur", "sadaye-turkistansharqi.com/ur"),
+}
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -116,11 +130,20 @@ def clean_json_response(raw_text):
 
 
 # ==============================================================================
-# AI VISION IMAGE ANALYSIS (GEMINI 3.5 FLASH + OPENROUTER VISION FALLBACK)
+# AI VISION IMAGE ANALYSIS (ALWAYS NORMALIZED JPEG -> GEMINI 3.5 + OPENROUTER)
 # ==============================================================================
 
-def call_vision_image_analysis(image_bytes, mime_type, gemini_key, gemini_model, openrouter_key, article_hint="", need_caption=False):
-    b64 = base64.b64encode(image_bytes).decode("ascii")
+def call_vision_image_analysis(pil_rgb_img, gemini_key, gemini_model, openrouter_key, article_hint="", need_caption=False):
+    # Always encode PIL RGB image to clean JPEG bytes so PNG/WebP/RGBA never cause MIME 400 errors!
+    vis_img = pil_rgb_img
+    if max(vis_img.size) > 1600:
+        scale = 1600.0 / max(vis_img.size)
+        vis_img = vis_img.resize((int(vis_img.width * scale), int(vis_img.height * scale)), Image.Resampling.LANCZOS)
+    jpeg_buf = io.BytesIO()
+    vis_img.save(jpeg_buf, format="JPEG", quality=92)
+    b64 = base64.b64encode(jpeg_buf.getvalue()).decode("ascii")
+    mime_type = "image/jpeg"
+
     caption_schema = ""
     if need_caption:
         caption_schema = """,
@@ -130,21 +153,21 @@ def call_vision_image_analysis(image_bytes, mime_type, gemini_key, gemini_model,
     "ur": {"title": "اردو میں خبر کی سرخی", "body": "اردو میں مکمل خبر کا متن", "hashtags": ["#مشرقی_ترکستان"]}
   }"""
 
-    prompt = f"""Analyze this news graphic/image carefully for automated localization into Persian (fa), Pashto (ps), and Urdu (ur), and brand logo replacement.
+    prompt = f"""Analyze this news graphic/image carefully for automated localization into Persian/Dari (fa), Pashto (ps), and Urdu (ur), and brand logo replacement.
 All bounding boxes MUST be integer coordinates [ymin, xmin, ymax, xmax] scaled from 0 to 1000.
 
 1. "old_logos": Detect ALL existing channel/website logos, emblems (including any brand name text directly under the emblem like "ISTIQLAL"), or website URL watermarks (like "www.istiqlalhaber.com").
    - Give [ymin, xmin, ymax, xmax] covering the entire emblem + its label, and set "kind": "logo" or "url_watermark".
-   - Ignore small browser/Telegram UI icons like a magnifying glass zoom icon if the image is a screenshot.
-2. "text_regions": Detect ONLY graphic news template text boxes/badges/banners/headline cards burned onto the graphic (for example: top red category badge like "مۇھىم خەۋەر", bottom red news text box, lower-third headline banner).
-   - CRITICAL: Do NOT include incidental real-world text inside a photograph (street signs, podium plaques, flags, documents). Only include graphic news template text overlays/boxes and set "is_template_graphic_text": true!
+2. "text_regions": Detect ALL added news headline banners, colored or gradient headline strips across photos (such as purple/blue/red/black headline bars with Uyghur/Arabic/Turkish yellow or white text!), red news summary cards, quote overlays, and category badges (like "مۇھىم خەۋەر")!
+   - IMPORTANT: ALWAYS include ANY Uyghur (ئۇيغۇرچە), Arabic, or Turkish headline banner/strip/card added onto the image (even if placed over a movie poster or photograph!) and set "is_template_graphic_text": true!
+   - Only exclude tiny physical background scene text in other languages (such as small Chinese movie poster credits, street signs, or podium plaques).
    - Do NOT include logos or website URLs in text_regions.
-   - Set "box_2d": [ymin, xmin, ymax, xmax] covering 100% of the letters inside that colored box/badge while staying slightly inside the box's outer rounded corners or slanted borders.
+   - Set "box_2d": [ymin, xmin, ymax, xmax] covering 100% of the letters inside that banner/box/badge.
    - Translate each region completely and naturally into journalistic:
-     * "fa": Persian (فارسی)
+     * "fa": Persian / Dari (فارسی / دری)
      * "ps": Pashto (پښتو)
      * "ur": Urdu (اردو)
-3. "new_logo_box": Recommend [ymin, xmin, ymax, xmax] to place our new brand logo (if an old corner/header logo was detected, place it in that exact header/corner area; otherwise pick a clean top corner away from faces and text).
+3. "new_logo_box": Recommend [ymin, xmin, ymax, xmax] to place our new brand logo (if an old corner/header logo was detected, place it in that exact header/corner area; otherwise pick a clean top-left or top-right corner away from faces and headline banners).
 {"4. Also generate full journalistic post titles, bodies, and hashtags in 'generated_captions' based on all text in the image." if need_caption else ""}
 
 Article context hint:
@@ -156,8 +179,8 @@ Return STRICT JSON only:
   "old_logos": [{{"box_2d": [20, 50, 150, 175], "kind": "logo"}}],
   "text_regions": [
     {{
-      "box_2d": [68, 580, 112, 800],
-      "role": "badge",
+      "box_2d": [170, 45, 235, 915],
+      "role": "banner",
       "is_template_graphic_text": true,
       "original_text": "...",
       "fa": "...",
@@ -165,7 +188,7 @@ Return STRICT JSON only:
       "ur": "..."
     }}
   ],
-  "new_logo_box": [20, 45, 145, 200]{caption_schema}
+  "new_logo_box": [20, 35, 145, 220]{caption_schema}
 }}"""
 
     errors = []
@@ -229,7 +252,7 @@ Return STRICT JSON only:
 
 
 # ==============================================================================
-# PIXEL INPAINTING, SHAPE-PRESERVING BOX REPAINTING & RTL TEXT RENDERING
+# SOLID & GRADIENT BOX REPAINTING, HD LOGO STAMPING & WEBSITE URL BRANDING
 # ==============================================================================
 
 def norm_box_to_px(box, w, h, pad_px=0):
@@ -275,6 +298,11 @@ def inpaint_rect_bilinear(arr, x1, y1, x2, y2):
 
 
 def clean_text_box_preserve_shape(pil_img, x1, y1, x2, y2, role="main_card"):
+    """
+    Erases 100% of burned-in white OR yellow/gold/colored text on BOTH solid cards (red boxes,
+    slanted badges) AND smooth gradient banners (like purple-to-blue headline strips!).
+    Returns (representative_bg_rgb, recommended_text_rgb).
+    """
     arr = np.array(pil_img)
     h, w = arr.shape[:2]
     pad = max(4, int(min(x2 - x1, y2 - y1) * 0.045))
@@ -282,75 +310,119 @@ def clean_text_box_preserve_shape(pil_img, x1, y1, x2, y2, role="main_card"):
     sx2, sy2 = min(w, x2 + pad), min(h, y2 + pad)
 
     roi = arr[sy1:sy2, sx1:sx2, :3].astype(np.float32)
-    if roi.size == 0:
+    rh, rw = roi.shape[:2]
+    if roi.size == 0 or rh < 4 or rw < 4:
         return (200, 22, 40), (255, 255, 255)
 
     lum = 0.299 * roi[:, :, 0] + 0.587 * roi[:, :, 1] + 0.114 * roi[:, :, 2]
-    sat = np.max(roi, axis=2) - np.min(roi, axis=2)
 
-    non_white_mask = ~((lum > 175) & (sat < 90))
-    if np.count_nonzero(non_white_mask) > 40:
-        bg_candidates = roi[non_white_mask]
-        high_sat = bg_candidates[(np.max(bg_candidates, axis=1) - np.min(bg_candidates, axis=1)) > 55]
-        if len(high_sat) > 0.22 * len(bg_candidates):
-            bg_med = np.median(high_sat, axis=0)
-            bg_std = float(np.mean(np.std(high_sat, axis=0)))
+    # Slice horizontally into up to 16 columns so horizontal gradients (e.g. purple -> blue) are modeled smoothly!
+    num_slices = max(1, min(16, rw // 24))
+    slice_edges = np.linspace(0, rw, num_slices + 1, dtype=int)
+    slice_bgs = []
+    slice_stds = []
+    slice_centers = []
+
+    for i in range(num_slices):
+        cx1, cx2 = slice_edges[i], slice_edges[i + 1]
+        if cx2 <= cx1:
+            continue
+        sub = roi[:, cx1:cx2, :]
+        sub_lum = lum[:, cx1:cx2]
+        # Exclude bright text pixels (both bright white AND bright golden-yellow have higher luminance than dark banners!)
+        p65 = np.percentile(sub_lum, 62)
+        dark_or_mid = sub_lum <= p65
+        if np.count_nonzero(dark_or_mid) > 15:
+            cand = sub[dark_or_mid]
+            # If saturated colored box (like red card), prefer saturated background pixels over dark navy corners
+            sat_cand = cand[(np.max(cand, axis=1) - np.min(cand, axis=1)) > 50]
+            if len(sat_cand) > 0.30 * len(cand):
+                med = np.median(sat_cand, axis=0)
+                std = float(np.mean(np.std(sat_cand, axis=0)))
+            else:
+                med = np.median(cand, axis=0)
+                std = float(np.mean(np.std(cand, axis=0)))
         else:
-            bg_med = np.median(bg_candidates, axis=0)
-            bg_std = float(np.mean(np.std(bg_candidates, axis=0)))
-    else:
-        bg_med = np.median(roi.reshape(-1, 3), axis=0)
-        bg_std = 20.0
+            med = np.median(sub.reshape(-1, 3), axis=0)
+            std = 25.0
+        slice_bgs.append(med)
+        slice_stds.append(std)
+        slice_centers.append(0.5 * (cx1 + cx2))
 
-    bg_rgb = tuple(int(round(c)) for c in bg_med)
+    mean_local_std = float(np.mean(slice_stds)) if slice_stds else 30.0
+    overall_bg = np.median(np.array(slice_bgs), axis=0)
+    bg_rgb = tuple(int(round(c)) for c in overall_bg)
     bg_lum = 0.299 * bg_rgb[0] + 0.587 * bg_rgb[1] + 0.114 * bg_rgb[2]
-    text_rgb = (255, 255, 255) if bg_lum < 155 else (18, 24, 38)
 
-    if bg_std < 44.0:
-        diff_from_bg = np.linalg.norm(roi - bg_med[None, None, :], axis=2)
-        if bg_lum < 155:
-            glyph_mask = (lum > bg_lum + 22) & (diff_from_bg > 28)
+    # Detect original text color (preserve golden-yellow text if banner originally used golden-yellow!)
+    bright_pixels = roi[lum > max(150.0, bg_lum + 45.0)]
+    text_rgb = (255, 255, 255)
+    if len(bright_pixels) > 30:
+        med_txt = np.median(bright_pixels, axis=0)
+        if med_txt[0] > 195 and med_txt[1] > 145 and med_txt[2] < 95 and (med_txt[0] - med_txt[2]) > 105:
+            text_rgb = (255, 218, 68)  # Crisp broadcast golden-yellow matching original banner style!
+    elif bg_lum >= 165:
+        text_rgb = (16, 22, 38)
+
+    if mean_local_std < 42.0 and len(slice_bgs) >= 1:
+        # Build smooth interpolated 2D gradient background across width rw
+        x_coords = np.arange(rw, dtype=np.float32)
+        bg_field = np.zeros((rh, rw, 3), dtype=np.float32)
+        centers_arr = np.array(slice_centers, dtype=np.float32)
+        bgs_arr = np.array(slice_bgs, dtype=np.float32)
+        for c in range(3):
+            col_curve = np.interp(x_coords, centers_arr, bgs_arr[:, c])
+            bg_field[:, :, c] = col_curve[None, :]
+
+        local_bg_lum = 0.299 * bg_field[:, :, 0] + 0.587 * bg_field[:, :, 1] + 0.114 * bg_field[:, :, 2]
+        diff_from_bg = np.linalg.norm(roi - bg_field, axis=2)
+
+        if bg_lum < 160:
+            glyph_mask = ((lum > local_bg_lum + 20) & (diff_from_bg > 26)) | (diff_from_bg > 58)
         else:
-            glyph_mask = (lum < bg_lum - 22) & (diff_from_bg > 28)
+            glyph_mask = (lum < local_bg_lum - 20) & (diff_from_bg > 26)
 
-        # 4px radius dilation completely removes anti-aliased letter halos and Arabic dots
-        mask_img = Image.fromarray((glyph_mask.astype(np.uint8) * 255), mode="L").filter(ImageFilter.MaxFilter(9))
-        dilated = np.array(mask_img) > 0
-
-        near_box = (diff_from_bg < 90) | glyph_mask
+        # Avoid painting outside slanted badge corners (keep pixels that belong to the banner/box)
+        near_box = (diff_from_bg < 88) | (lum > local_bg_lum + 20)
         valid_zone = np.array(
             Image.fromarray((near_box.astype(np.uint8) * 255), mode="L").filter(ImageFilter.MaxFilter(5))
         ) > 0
 
+        dilated = np.array(
+            Image.fromarray((glyph_mask.astype(np.uint8) * 255), mode="L").filter(ImageFilter.MaxFilter(9))
+        ) > 0
+
         paint_mask = dilated & valid_zone
-        roi_out = arr[sy1:sy2, sx1:sx2, :3]
-        roi_out[paint_mask] = np.array(bg_rgb, dtype=np.uint8)
+        roi_out = arr[sy1:sy2, sx1:sx2, :3].copy()
+        bg_uint8 = np.clip(np.round(bg_field), 0, 255).astype(np.uint8)
+        roi_out[paint_mask] = bg_uint8[paint_mask]
         arr[sy1:sy2, sx1:sx2, :3] = roi_out
         pil_img.paste(Image.fromarray(arr), (0, 0))
         return bg_rgb, text_rgb
     else:
+        # Complex photo background behind floating headline: inpaint & draw sleek rounded broadcast banner
         inpaint_rect_bilinear(arr, sx1, sy1, sx2, sy2)
         base = Image.fromarray(arr).convert("RGBA")
         overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
         odraw = ImageDraw.Draw(overlay)
-        radius = max(8, int(min(sx2 - sx1, sy2 - sy1) * 0.12))
-        card_color = (198, 20, 38, 238) if role in ("badge", "main_card") else (18, 25, 48, 230)
+        radius = max(8, int(min(sx2 - sx1, sy2 - sy1) * 0.14))
+        card_color = (196, 20, 38, 240) if role in ("badge", "main_card") else (16, 30, 68, 236)
         odraw.rounded_rectangle([sx1, sy1, sx2, sy2], radius=radius, fill=card_color)
         pil_img.paste(Image.alpha_composite(base, overlay).convert("RGB"), (0, 0))
-        return card_color[:3], (255, 255, 255)
+        return card_color[:3], text_rgb
 
 
-def render_rtl_text_in_box(pil_img, text, x1, y1, x2, y2, text_rgb=(255, 255, 255), is_badge=False):
+def render_text_in_box(pil_img, text, x1, y1, x2, y2, text_rgb=(255, 255, 255), is_badge=False, font_family="Noto Sans Arabic Bold"):
     text = (text or "").strip()
     if not text:
         return
 
     box_w = max(20, x2 - x1)
-    box_h = max(16, y2 - y1)
-    pad_x = max(6, int(box_w * (0.04 if is_badge else 0.05)))
+    box_h = max(14, y2 - y1)
+    pad_x = max(5, int(box_w * (0.035 if is_badge else 0.045)))
     pad_y = max(2, int(box_h * (0.06 if is_badge else 0.05)))
-    avail_w = max(16, box_w - 2 * pad_x)
-    avail_h = max(12, box_h - 2 * pad_y)
+    avail_w = max(14, box_w - 2 * pad_x)
+    avail_h = max(10, box_h - 2 * pad_y)
 
     if HAS_PANGOCAIRO:
         surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, box_w, box_h)
@@ -360,16 +432,16 @@ def render_rtl_text_in_box(pil_img, text, x1, y1, x2, y2, text_rgb=(255, 255, 25
         layout.set_alignment(Pango.Alignment.CENTER)
         layout.set_wrap(Pango.WrapMode.WORD_CHAR)
         layout.set_width(avail_w * Pango.SCALE)
-        layout.set_spacing(int(3 * Pango.SCALE))
+        layout.set_spacing(int(2.5 * Pango.SCALE))
         layout.set_text(text, -1)
 
-        max_pt = min(68, max(14, int(avail_h * (0.64 if is_badge else 0.36))))
-        min_pt = 9
+        max_pt = min(68, max(12, int(avail_h * (0.68 if is_badge else 0.42))))
+        min_pt = 8
         best_pt = min_pt
         lo, hi = min_pt, max_pt
         while lo <= hi:
             mid = (lo + hi) // 2
-            layout.set_font_description(Pango.FontDescription(f"Noto Sans Arabic Bold {mid}"))
+            layout.set_font_description(Pango.FontDescription(f"{font_family} {mid}"))
             pw, ph = layout.get_pixel_size()
             if pw <= avail_w + 4 and ph <= avail_h + 2:
                 best_pt = mid
@@ -377,15 +449,15 @@ def render_rtl_text_in_box(pil_img, text, x1, y1, x2, y2, text_rgb=(255, 255, 25
             else:
                 hi = mid - 1
 
-        layout.set_font_description(Pango.FontDescription(f"Noto Sans Arabic Bold {best_pt}"))
+        layout.set_font_description(Pango.FontDescription(f"{font_family} {best_pt}"))
         pw, ph = layout.get_pixel_size()
         draw_x = (box_w - avail_w) / 2.0
-        draw_y = max(1.0, (box_h - ph) / 2.0)
+        draw_y = max(0.5, (box_h - ph) / 2.0)
 
-        if sum(text_rgb) > 500:
+        if sum(text_rgb) > 380:
             ctx.save()
-            ctx.translate(draw_x + 1.2, draw_y + 1.5)
-            ctx.set_source_rgba(0, 0, 0, 0.30)
+            ctx.translate(draw_x + 1.3, draw_y + 1.6)
+            ctx.set_source_rgba(0, 0, 0, 0.38)
             PangoCairo.show_layout(ctx, layout)
             ctx.restore()
 
@@ -415,13 +487,17 @@ def render_rtl_text_in_box(pil_img, text, x1, y1, x2, y2, text_rgb=(255, 255, 25
     draw.text((x1 + pad_x, y1 + pad_y), text, fill=text_rgb)
 
 
-def stamp_brand_logo(pil_img, logo_path, new_logo_box, removed_logo_boxes):
+def stamp_brand_logo(pil_img, logo_path, new_logo_box, removed_logo_boxes, forbidden_boxes=None):
+    """
+    Stamps the HD 866x705 'صدای ترکستان شرقی' logo at ~20% width with crisp UnsharpMask
+    and universal contrast glow/shadow so it looks vivid, opaque, and sharp on ANY background!
+    """
     if not os.path.exists(logo_path):
         return
     logo = Image.open(logo_path).convert("RGBA")
     w, h = pil_img.size
 
-    target_w = max(96, min(230, int(round(w * 0.155))))
+    target_w = max(125, min(285, int(round(w * 0.20))))
     target_h = int(round(logo.height * (target_w / float(logo.width))))
 
     px_box = None
@@ -436,36 +512,115 @@ def stamp_brand_logo(pil_img, logo_path, new_logo_box, removed_logo_boxes):
         dest_x = max(14, min(w - target_w - 14, min(bx1, cx - target_w // 2)))
         dest_y = max(10, min(h - target_h - 10, min(by1, cy - target_h // 2)))
     else:
-        dest_x = int(round(w * 0.035))
-        dest_y = int(round(h * 0.022))
+        dest_x = int(round(w * 0.03))
+        dest_y = int(round(h * 0.02))
+
+    # Ensure logo does not collide with an upper headline banner if placed near top
+    if forbidden_boxes:
+        for fx1, fy1, fx2, fy2 in forbidden_boxes:
+            overlap_x = not (dest_x + target_w < fx1 or dest_x > fx2)
+            overlap_y = not (dest_y + target_h < fy1 or dest_y > fy2)
+            if overlap_x and overlap_y and fy1 > target_h * 0.65:
+                dest_y = max(4, fy1 - target_h - 4)
 
     logo_resized = logo.resize((target_w, target_h), Image.Resampling.LANCZOS)
+    # Sharpen RGB channels slightly after downscaling for ultra-crisp calligraphy edges
+    r_ch, g_ch, b_ch, a_ch = logo_resized.split()
+    rgb_sharp = Image.merge("RGB", (r_ch, g_ch, b_ch)).filter(
+        ImageFilter.UnsharpMask(radius=1.1, percent=135, threshold=2)
+    )
+    sr, sg, sb = rgb_sharp.split()
+    logo_resized = Image.merge("RGBA", (sr, sg, sb, a_ch))
+
     arr = np.array(pil_img)
     patch = arr[dest_y : min(h, dest_y + target_h), dest_x : min(w, dest_x + target_w), :3]
-    mean_lum = float(np.mean(patch)) if patch.size > 0 else 40.0
+    mean_lum = float(np.mean(patch)) if patch.size > 0 else 45.0
 
     base_rgba = pil_img.convert("RGBA")
-    if mean_lum > 125.0:
-        alpha = logo_resized.split()[3]
-        shadow_alpha = alpha.filter(ImageFilter.GaussianBlur(radius=3))
-        shadow = Image.new("RGBA", logo_resized.size, (8, 15, 35, 0))
-        shadow.putalpha(shadow_alpha.point(lambda p: int(p * 0.75)))
-        base_rgba.alpha_composite(shadow, dest=(dest_x + 1, dest_y + 2))
+    if mean_lum > 95.0:
+        # Crisp dark contrast halo + drop shadow so yellow & cyan pop vividly on bright/photo backgrounds
+        halo_a = a_ch.filter(ImageFilter.MaxFilter(3)).filter(ImageFilter.GaussianBlur(radius=2.2))
+        shadow = Image.new("RGBA", logo_resized.size, (6, 14, 34, 0))
+        shadow.putalpha(halo_a.point(lambda p: min(235, int(p * 0.86))))
+        base_rgba.alpha_composite(shadow, dest=(dest_x, dest_y + 1))
+    else:
+        # Subtle soft light rim + drop shadow on very dark backgrounds so 3D microphone edges shine
+        rim_a = a_ch.filter(ImageFilter.GaussianBlur(radius=2.5))
+        rim = Image.new("RGBA", logo_resized.size, (255, 255, 255, 0))
+        rim.putalpha(rim_a.point(lambda p: min(75, int(p * 0.24))))
+        base_rgba.alpha_composite(rim, dest=(dest_x, dest_y))
 
     base_rgba.alpha_composite(logo_resized, dest=(dest_x, dest_y))
     pil_img.paste(base_rgba.convert("RGB"), (0, 0))
 
 
-def process_single_image_three_langs(img_path, out_dir, prefix, logo_path, gemini_key, gemini_model, openrouter_key, article_hint="", need_caption=False):
-    with open(img_path, "rb") as f:
-        img_bytes = f.read()
+def stamp_website_url_slot(pil_img, lang, url_slots):
+    """
+    Writes the language-specific website address (e.g. sadaye-turkistansharqi.com/fa)
+    into the image's website URL slot (or draws a sleek bottom pill if the image had none).
+    """
+    _, short_site = LANG_SITE_URLS.get(lang, LANG_SITE_URLS["fa"])
+    w, h = pil_img.size
 
-    pil_orig = Image.open(img_path).convert("RGB")
+    if url_slots:
+        # Use existing website URL slot (widened cleanly so the 29-char domain is big & readable!)
+        ux1, uy1, ux2, uy2, bg_rgb = url_slots[0]
+        cx = (ux1 + ux2) // 2
+        min_w = int(round(w * 0.54))
+        slot_h = max(int(round(h * 0.036)), uy2 - uy1 + 4)
+        cy = (uy1 + uy2) // 2
+        nx1 = max(16, min(ux1, cx - min_w // 2))
+        nx2 = min(w - 16, max(ux2, cx + min_w // 2))
+        ny1 = max(4, cy - slot_h // 2)
+        ny2 = min(h - 4, cy + slot_h // 2)
+
+        base = pil_img.convert("RGBA")
+        ov = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        odraw = ImageDraw.Draw(ov)
+        rad = max(8, (ny2 - ny1) // 2)
+        fill_rgba = (bg_rgb[0], bg_rgb[1], bg_rgb[2], 248)
+        odraw.rounded_rectangle([nx1, ny1, nx2, ny2], radius=rad, fill=fill_rgba)
+        pil_img.paste(Image.alpha_composite(base, ov).convert("RGB"), (0, 0))
+
+        bg_lum = 0.299 * bg_rgb[0] + 0.587 * bg_rgb[1] + 0.114 * bg_rgb[2]
+        txt_col = (255, 255, 255) if bg_lum < 165 else (14, 22, 42)
+        render_text_in_box(pil_img, short_site, nx1, ny1, nx2, ny2, text_rgb=txt_col, is_badge=True, font_family="Noto Sans Bold")
+    else:
+        # Draw a sleek bottom-center broadcast website pill
+        pill_w = int(round(w * 0.54))
+        pill_h = max(24, int(round(h * 0.042)))
+        nx1 = (w - pill_w) // 2
+        nx2 = nx1 + pill_w
+        ny2 = h - max(8, int(round(h * 0.016)))
+        ny1 = max(4, ny2 - pill_h)
+
+        base = pil_img.convert("RGBA")
+        ov = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        odraw = ImageDraw.Draw(ov)
+        rad = pill_h // 2
+        odraw.rounded_rectangle(
+            [nx1, ny1, nx2, ny2],
+            radius=rad,
+            fill=(10, 22, 54, 232),
+            outline=(250, 204, 21, 210),
+            width=max(1, int(round(w * 0.002))),
+        )
+        pil_img.paste(Image.alpha_composite(base, ov).convert("RGB"), (0, 0))
+        render_text_in_box(pil_img, short_site, nx1, ny1, nx2, ny2, text_rgb=(255, 255, 255), is_badge=True, font_family="Noto Sans Bold")
+
+
+def process_single_image_three_langs(img_path, out_dir, prefix, logo_path, gemini_key, gemini_model, openrouter_key, article_hint="", need_caption=False):
+    # Open ANY format (PNG, WebP, JPEG, RGBA, Palette, CMYK) safely!
+    raw_im = Image.open(img_path)
+    if raw_im.mode in ("RGBA", "LA") or (raw_im.mode == "P" and "transparency" in raw_im.info):
+        white_bg = Image.new("RGBA", raw_im.size, (255, 255, 255, 255))
+        pil_orig = Image.alpha_composite(white_bg, raw_im.convert("RGBA")).convert("RGB")
+    else:
+        pil_orig = raw_im.convert("RGB")
     w, h = pil_orig.size
-    mime = "image/png" if img_path.lower().endswith(".png") else "image/jpeg"
 
     vision = call_vision_image_analysis(
-        img_bytes, mime, gemini_key, gemini_model, openrouter_key, article_hint, need_caption=need_caption
+        pil_orig, gemini_key, gemini_model, openrouter_key, article_hint, need_caption=need_caption
     )
     old_logos = vision.get("old_logos") or []
     text_regions = [
@@ -477,7 +632,8 @@ def process_single_image_three_langs(img_path, out_dir, prefix, logo_path, gemin
     clean_base = pil_orig.copy()
     arr_base = np.array(clean_base)
     removed_main_logos = []
-    logo_pad = max(8, int(round(w * 0.014)))
+    url_slots = []
+    logo_pad = max(8, int(round(w * 0.015)))
 
     for lg in old_logos:
         box = lg.get("box_2d")
@@ -487,8 +643,9 @@ def process_single_image_three_langs(img_path, out_dir, prefix, logo_path, gemin
         if kind == "url_watermark":
             px = norm_box_to_px(box, w, h, pad_px=3)
             if px:
-                clean_text_box_preserve_shape(clean_base, px[0], px[1], px[2], px[3], role="badge")
+                bg_rgb, _ = clean_text_box_preserve_shape(clean_base, px[0], px[1], px[2], px[3], role="badge")
                 arr_base = np.array(clean_base)
+                url_slots.append((px[0], px[1], px[2], px[3], bg_rgb))
         else:
             px = norm_box_to_px(box, w, h, pad_px=logo_pad)
             if px:
@@ -497,6 +654,7 @@ def process_single_image_three_langs(img_path, out_dir, prefix, logo_path, gemin
                 removed_main_logos.append(box)
 
     prepared_regions = []
+    forbidden_for_logo = []
     for reg in text_regions:
         px = norm_box_to_px(reg["box_2d"], w, h, pad_px=3)
         if not px:
@@ -504,23 +662,22 @@ def process_single_image_three_langs(img_path, out_dir, prefix, logo_path, gemin
         role = reg.get("role", "main_card")
         _, text_rgb = clean_text_box_preserve_shape(clean_base, px[0], px[1], px[2], px[3], role=role)
         prepared_regions.append((px, text_rgb, role == "badge", reg))
+        forbidden_for_logo.append(px)
 
-    stamp_brand_logo(clean_base, logo_path, new_logo_box, removed_main_logos)
+    stamp_brand_logo(clean_base, logo_path, new_logo_box, removed_main_logos, forbidden_boxes=forbidden_for_logo)
 
-    if not prepared_regions:
-        common_out = os.path.join(out_dir, f"{prefix}_common.jpg")
-        clean_base.save(common_out, "JPEG", quality=93)
-        return {"fa": common_out, "ps": common_out, "ur": common_out, "vision": vision}
-
+    # Always generate per-language high-definition image because each language gets its own website URL!
     outputs = {"vision": vision}
     for lang in ("fa", "ps", "ur"):
         canvas = clean_base.copy()
         for px, text_rgb, is_badge, reg in prepared_regions:
             tr_txt = (reg.get(lang) or "").strip()
             if tr_txt:
-                render_rtl_text_in_box(canvas, tr_txt, px[0], px[1], px[2], px[3], text_rgb=text_rgb, is_badge=is_badge)
+                render_text_in_box(canvas, tr_txt, px[0], px[1], px[2], px[3], text_rgb=text_rgb, is_badge=is_badge)
+        stamp_website_url_slot(canvas, lang, url_slots)
         out_p = os.path.join(out_dir, f"{prefix}_{lang}.jpg")
-        canvas.save(out_p, "JPEG", quality=93)
+        # 4:4:4 full chroma (subsampling=0) + quality=96 keeps cyan/yellow logo & text razor sharp!
+        canvas.save(out_p, "JPEG", quality=96, subsampling=0)
         outputs[lang] = out_p
 
     return outputs
@@ -604,7 +761,7 @@ All bounding boxes MUST be integer coordinates [ymin, xmin, ymax, xmax] scaled f
 3. "subtitle_box_2d": Give ONE [ymin, xmin, ymax, xmax] box covering the entire bottom burned-in text/banner area across the video so we can paint a clean broadcast bar over all old burned-in text (default [785, 30, 960, 970] if no burned-in text).
 4. "subtitle_bg_hex": Hex color of the existing lower-third text bar (e.g. "#C8102E" if red bar, or "#111827" dark broadcast bar).
 5. "new_logo_corner": "top_left" or "top_right" (pick the corner where old_logos[0] was removed, or cleanest top corner).
-6. "segments": Read and translate ALL written/burned-in text (and spoken narration if text is brief) across the entire video timeline into Persian (fa), Pashto (ps), and Urdu (ur) with exact start_sec and end_sec timestamps!
+6. "segments": Read and translate ALL written/burned-in text (and spoken narration if text is brief) across the entire video timeline into Persian/Dari (fa), Pashto (ps), and Urdu (ur) with exact start_sec and end_sec timestamps!
 {"7. Also generate complete post titles, bodies, and hashtags in 'generated_captions'." if need_caption else ""}
 
 Context hint:
@@ -680,9 +837,11 @@ def fmt_ass_time(sec):
 def write_ass_subtitle_file(ass_path, segments, lang, vw, vh, sub_box_px):
     _, sy1, _, sy2 = sub_box_px
     box_h = max(40, sy2 - sy1)
-    margin_v = max(12, vh - sy2 + int(box_h * 0.15))
+    margin_v = max(16, vh - sy2 + int(box_h * 0.18))
     margin_lr = max(24, int(vw * 0.07))
     font_size = max(20, min(52, int(round(vw * 0.038))))
+    site_font = max(14, min(28, int(round(vw * 0.022))))
+    _, short_site = LANG_SITE_URLS.get(lang, LANG_SITE_URLS["fa"])
 
     header = f"""[Script Info]
 ScriptType: v4.00+
@@ -694,9 +853,11 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,Noto Sans Arabic,{font_size},&H00FFFFFF,&H000000FF,&H00141414,&H64000000,-1,0,0,0,100,100,0,0,1,2,1,2,{margin_lr},{margin_lr},{margin_v},1
+Style: SiteTag,Noto Sans,{site_font},&H0015CCFA,&H000000FF,&H00101828,&H960A1636,-1,0,0,0,100,100,0,0,3,6,0,2,20,20,6,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 1,0:00:00.00,9:59:59.00,SiteTag,,0,0,0,,{short_site}
 """
     lines = [header]
     for seg in segments:
@@ -735,18 +896,16 @@ def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lan
         sx1, sy1, sx2, sy2 = sub_px
         filters.append(f"drawbox=x={sx1}:y={sy1}:w={sx2 - sx1}:h={sy2 - sy1}:color=0x{hex_col}@0.96:t=fill")
 
-    segments = meta.get("segments") or []
-    if segments:
-        ass_path = os.path.join(tmp_dir, f"subs_{lang}.ass")
-        write_ass_subtitle_file(ass_path, segments, lang, vw, vh, sub_px)
-        escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
-        filters.append(f"ass='{escaped_ass}'")
+    ass_path = os.path.join(tmp_dir, f"subs_{lang}.ass")
+    write_ass_subtitle_file(ass_path, meta.get("segments") or [], lang, vw, vh, sub_px)
+    escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
+    filters.append(f"ass='{escaped_ass}'")
 
     base_chain = ",".join(filters) if filters else "null"
-    logo_w = max(76, min(210, int(round(vw * 0.15))))
+    logo_w = max(105, min(260, int(round(vw * 0.19))))
     corner = meta.get("new_logo_corner", "top_left")
     ov_x = f"{int(vw * 0.03)}" if corner != "top_right" else f"W-w-{int(vw * 0.03)}"
-    ov_y = f"{int(vh * 0.025)}"
+    ov_y = f"{int(vh * 0.022)}"
 
     filter_complex = (
         f"[0:v]{base_chain}[vbase];"
@@ -764,7 +923,7 @@ def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lan
         "-map", "0:a?",
         "-c:v", "libx264",
         "-preset", "ultrafast",
-        "-crf", "25",
+        "-crf", "24",
         "-pix_fmt", "yuv420p",
         "-c:a", "copy",
         "-movflags", "+faststart",
@@ -774,7 +933,7 @@ def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lan
 
 
 # ==============================================================================
-# TELEGRAM MULTIPART UPLOADERS (SINGLE PHOTO, ALBUM, VIDEO)
+# TELEGRAM MULTIPART UPLOADERS & LOCALIZED WEBSITE FOOTER
 # ==============================================================================
 
 def html_escape(s):
@@ -787,22 +946,23 @@ def html_escape(s):
     )
 
 
-def build_caption_from_generated(lang, gen_obj, source_url=""):
+def build_caption_from_generated(lang, gen_obj):
     meta = {
-        "fa": ("🇮🇷", "منبع خبر", "⬇️ متن کامل خبر در پیام بعدی ⬇️"),
-        "ps": ("🇦🇫", "د خبر سرچینه", "⬇️ بشپړ خبر په لاندې پیغام کې ⬇️"),
-        "ur": ("🇵🇰", "خبر کا ماخذ", "⬇️ مکمل خبر اگلے پیغام میں ⬇️"),
+        "fa": ("🇮🇷", "⬇️ متن کامل خبر در پیام بعدی ⬇️"),
+        "ps": ("🇦🇫", "⬇️ بشپړ خبر په لاندې پیغام کې ⬇️"),
+        "ur": ("🇵🇰", "⬇️ مکمل خبر اگلے پیغام میں ⬇️"),
     }[lang]
+    full_site, _ = LANG_SITE_URLS.get(lang, LANG_SITE_URLS["fa"])
     title = html_escape(gen_obj.get("title") or "")
     body = html_escape(gen_obj.get("body") or "")
     tags = " ".join(
         (html_escape(t) if str(t).startswith("#") else f"#{html_escape(str(t).replace(' ', '_'))}")
         for t in (gen_obj.get("hashtags") or []) if str(t).strip()
     )
-    src_line = f'🔗 <a href="{html_escape(source_url)}">{meta[1]}</a>' if source_url.startswith("http") else ""
-    footer = "\n\n".join(x for x in [src_line, tags] if x)
-    full_html = f"{meta[0]} <b>{title}</b>\n\n{body}" + (f"\n\n{footer}" if footer else "")
-    short_html = f"{meta[0]} <b>{title}</b>\n\n{body[:480]}\n\n{meta[2]}"
+    site_line = f'🌐 <a href="{full_site}">{full_site}</a>'
+    footer = "\n\n".join(x for x in [site_line, tags] if x)
+    full_html = f"{meta[0]} <b>{title}</b>\n\n{body}\n\n{footer}"
+    short_html = f"{meta[0]} <b>{title}</b>\n\n{body[:460]}\n\n{site_line}\n\n{meta[1]}"
     return full_html, short_html
 
 
@@ -822,7 +982,6 @@ def tg_send_json(bot_token, method, payload):
 
 
 def tg_upload_multipart(bot_token, method, files_list, fields):
-    """files_list: list of (field_name, file_path, mime_type)"""
     boundary = f"----ShadayiBoundary{int(time.time() * 1000)}"
     body_parts = []
     for k, v in fields.items():
@@ -922,7 +1081,7 @@ def deliver_single_or_album(bot_token, chat_id, media_kind, file_paths, full_htm
                 "chat_id": chat_id,
                 "text": chunk,
                 "parse_mode": "HTML",
-                "disable_web_page_preview": bool(msg_id),
+                "disable_web_page_preview": True,
                 **({"reply_parameters": {"message_id": reply_id}} if reply_id else {}),
             })
             if m.get("ok") and m.get("result"):
@@ -948,7 +1107,7 @@ def run_job(job_path):
     referer = job.get("source_url", "")
     article_hint = job.get("article_hint", "")
     need_caption = bool(job.get("need_caption", False))
-    deliveries = job["deliveries"]  # list of {lang, chat_id, full_html, short_caption_html}
+    deliveries = job["deliveries"]
 
     tmp_dir = tempfile.mkdtemp(prefix="shadayi_media_")
     try:
@@ -957,8 +1116,8 @@ def run_job(job_path):
             gen_captions = None
 
             for idx, src in enumerate(media_sources[:6]):
-                in_img = os.path.join(tmp_dir, f"in_{idx}.jpg")
-                download_media_to_file(src, bot_token, in_img, referer=referer, max_bytes=15 * 1024 * 1024)
+                in_img = os.path.join(tmp_dir, f"in_{idx}.bin")
+                download_media_to_file(src, bot_token, in_img, referer=referer, max_bytes=18 * 1024 * 1024)
                 loc = process_single_image_three_langs(
                     in_img,
                     tmp_dir,
@@ -985,7 +1144,7 @@ def run_job(job_path):
                 full_h = d.get("full_html") or ""
                 short_h = d.get("short_caption_html") or ""
                 if need_caption and gen_captions and gen_captions.get(lang):
-                    full_h, short_h = build_caption_from_generated(lang, gen_captions[lang], referer)
+                    full_h, short_h = build_caption_from_generated(lang, gen_captions[lang])
                 deliver_single_or_album(bot_token, d["chat_id"], eff_kind, files, full_h, short_h)
 
             return {"ok": True, "mode": eff_kind, "cards": len(localized_per_lang["fa"]), "generated_captions": gen_captions}
@@ -1006,7 +1165,7 @@ def run_job(job_path):
                 full_h = d.get("full_html") or ""
                 short_h = d.get("short_caption_html") or ""
                 if need_caption and gen_captions and gen_captions.get(lang):
-                    full_h, short_h = build_caption_from_generated(lang, gen_captions[lang], referer)
+                    full_h, short_h = build_caption_from_generated(lang, gen_captions[lang])
                 deliver_single_or_album(bot_token, d["chat_id"], "video", [out_mp4], full_h, short_h)
                 if os.path.exists(out_mp4):
                     os.remove(out_mp4)
