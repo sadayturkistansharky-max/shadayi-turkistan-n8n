@@ -1,0 +1,14 @@
+services:
+  n8n:
+    build: .
+    container_name: n8n-news-translator
+    restart: unless-stopped
+    ports:
+      - "7860:7860"
+    env_file:
+      - .env
+    volumes:
+      - n8n_data:/home/node/.n8n
+
+volumes:
+  n8n_data:
