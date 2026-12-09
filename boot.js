@@ -56,7 +56,7 @@ function ensureEnvDefaults() {
   process.env.TZ = process.env.TZ || 'Asia/Urumqi';
 
   if (process.env.RENDER || process.env.KOYEB_SERVICE_NAME) {
-    process.env.NODE_OPTIONS = '--max-old-space-size=320';
+    process.env.NODE_OPTIONS = '--max-old-space-size=240';
   }
 
   if (process.env.DB_TYPE === 'postgresdb') {

@@ -18,6 +18,7 @@ Upgrades in v2:
 """
 
 import base64
+import gc
 import io
 import json
 import os
@@ -552,6 +553,8 @@ def apply_feathered_modesty_blur(pil_img, modesty_regions):
 
     composited = Image.composite(blurred_img, pil_img, feathered_mask)
     pil_img.paste(composited, (0, 0))
+    del mask, feathered_mask, blurred_img, composited
+    gc.collect()
 
 
 def stamp_brand_logo(pil_img, logo_path, new_logo_box, removed_logo_boxes, forbidden_boxes=None):
@@ -682,8 +685,18 @@ def process_single_image_three_langs(img_path, out_dir, prefix, logo_path, gemin
     if raw_im.mode in ("RGBA", "LA") or (raw_im.mode == "P" and "transparency" in raw_im.info):
         white_bg = Image.new("RGBA", raw_im.size, (255, 255, 255, 255))
         pil_orig = Image.alpha_composite(white_bg, raw_im.convert("RGBA")).convert("RGB")
+        del white_bg
     else:
         pil_orig = raw_im.convert("RGB")
+    raw_im.close()
+
+    # Cap to Telegram's native max sendPhoto HD resolution (1280px) so RAM stays <45MB on 512MB containers
+    if max(pil_orig.size) > 1280:
+        sc = 1280.0 / float(max(pil_orig.size))
+        pil_orig = pil_orig.resize(
+            (max(1, int(round(pil_orig.width * sc))), max(1, int(round(pil_orig.height * sc)))),
+            Image.Resampling.LANCZOS,
+        )
     w, h = pil_orig.size
 
     vision = call_vision_image_analysis(
@@ -1290,13 +1303,31 @@ def run_job(job_path):
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+def acquire_process_lock():
+    """Serializes media_processor runs on 512MB containers so two parallel cron/webhook jobs never double RAM."""
+    lock_file = os.path.join(tempfile.gettempdir(), "shadayi_media_processor.lock")
+    lf = open(lock_file, "w")
+    try:
+        import fcntl
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+    except Exception:
+        pass
+    return lf
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         print(json.dumps({"ok": False, "error": "Usage: media_processor.py <job.json>"}))
         sys.exit(1)
+    lock_handle = acquire_process_lock()
     try:
         res = run_job(sys.argv[1])
         print(json.dumps(res))
     except Exception as exc:
         print(json.dumps({"ok": False, "error": str(exc)}))
         sys.exit(1)
+    finally:
+        try:
+            lock_handle.close()
+        except Exception:
+            pass
