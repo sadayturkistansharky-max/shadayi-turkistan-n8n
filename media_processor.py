@@ -1,6 +1,6 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """
-Shadayi Turkistan â€” AI Vision Image & Video Re-Branding & 3-Language Localizer (v2 HD)
+Shadayi Turkistan — AI Vision Image & Video Re-Branding & 3-Language Localizer (v2 HD)
 --------------------------------------------------------------------------------------
 Upgrades in v2:
   1. Universal Image Format Normalization: Converts PNG, WebP, RGBA, CMYK, BMP -> clean RGB JPEG
@@ -145,83 +145,35 @@ def clean_json_response(raw_text):
 # AI VISION IMAGE ANALYSIS (ALWAYS NORMALIZED JPEG -> GEMINI 3.5 + OPENROUTER)
 # ==============================================================================
 
-def call_vision_image_analysis(pil_rgb_img, gemini_key, gemini_model, openrouter_key, article_hint="", need_caption=False):
-    # Always encode PIL RGB image to clean JPEG bytes so PNG/WebP/RGBA never cause MIME 400 errors!
-    vis_img = pil_rgb_img
-    if max(vis_img.size) > 1600:
-        scale = 1600.0 / max(vis_img.size)
-        vis_img = vis_img.resize((int(vis_img.width * scale), int(vis_img.height * scale)), Image.Resampling.LANCZOS)
-    jpeg_buf = io.BytesIO()
-    vis_img.save(jpeg_buf, format="JPEG", quality=92)
-    b64 = base64.b64encode(jpeg_buf.getvalue()).decode("ascii")
-    mime_type = "image/jpeg"
+PRIMARY_GEMINI_MODELS = [
+    "gemini-3-flash-preview",
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.7-flash",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+]
 
-    caption_schema = ""
-    if need_caption:
-        caption_schema = """,
-  "content_type": "news",
-  "generated_captions": {
-    "fa": {"title": "طھغŒطھط± ط®ط¨ط±غŒ ط¨ظ‡ ظپط§ط±ط³غŒ", "body": "ظ…طھظ† ع©ط§ظ…ظ„ ط®ط¨ط± ط¨ظ‡ ظپط§ط±ط³غŒ", "hashtags": ["#طھط±ع©ط³طھط§ظ†_ط´ط±ظ‚غŒ"]},
-    "ps": {"title": "ط®ط¨ط±ظٹ ط³ط±ظ„غŒع© ظ¾ظ‡ ظ¾عڑطھظˆ", "body": "ط¯ ط®ط¨ط± ط¨ط´ظ¾ع“ ظ…طھظ† ظ¾ظ‡ ظ¾عڑطھظˆ", "hashtags": ["#ط®طھغŒعپ_طھط±ع©ط³طھط§ظ†"]},
-    "ur": {"title": "ط§ط±ط¯ظˆ ظ…غŒع؛ ط®ط¨ط± ع©غŒ ط³ط±ط®غŒ", "body": "ط§ط±ط¯ظˆ ظ…غŒع؛ ظ…ع©ظ…ظ„ ط®ط¨ط± ع©ط§ ظ…طھظ†", "hashtags": ["#ظ…ط´ط±ظ‚غŒ_طھط±ع©ط³طھط§ظ†"]}
-  }"""
+PRIMARY_OPENROUTER_VISION_MODELS = [
+    "nvidia/nemotron-3.5-super-vl:free",
+    "google/gemma-4-31b-it:free",
+    "google/gemini-3.8-flash",
+    "google/gemini-omni-1.2-flash",
+    "openrouter/free",
+]
 
-    prompt = f"""Analyze this news graphic/image carefully for automated localization into Persian/Dari (fa), Pashto (ps), and Urdu (ur), modesty privacy blur, and brand logo replacement.
-All bounding boxes MUST be integer coordinates [ymin, xmin, ymax, xmax] scaled from 0 to 1000.
 
-1. "old_logos": Detect ALL existing channel/website logos, emblems (including any brand name text directly under the emblem like "ISTIQLAL"), or website URL watermarks (like "www.istiqlalhaber.com").
-   - Give [ymin, xmin, ymax, xmax] covering the entire emblem + its label, and set "kind": "logo" or "url_watermark".
-2. "modesty_blur_regions": Inspect ALL people visible in the photograph carefully:
-   - If ANY woman/female person has uncovered hair / bare head (not wearing a hijab/headscarf covering her hair), add a bounding box [ymin, xmin, ymax, xmax] with "part": "head_face_neck" that generously covers her ENTIRE hair, face, and neck together.
-   - If ANY woman/female person has an open/low neckline, exposed chest, collarbone, or cleavage area, add a bounding box [ymin, xmin, ymax, xmax] with "part": "chest_neckline" covering that exposed chest/neckline area.
-   - Do NOT add modesty_blur_regions for men, and do NOT blur the face of a woman who is wearing a proper hijab/headscarf covering her hair (unless her chest/neckline is open, in which case only include "chest_neckline").
-3. "text_regions": Detect ALL added news headline banners, colored or gradient headline strips across photos (such as purple/blue/red/black headline bars with Uyghur/Arabic/Turkish yellow or white text!), red news summary cards, quote overlays, and category badges (like "ظ…غ‡ع¾ظ‰ظ… ط®غ•غ‹غ•ط±")!
-   - IMPORTANT: ALWAYS include ANY Uyghur (ط¦غ‡ظٹط؛غ‡ط±ع†غ•), Arabic, or Turkish headline banner/strip/card added onto the image (even if placed over a movie poster or photograph!) and set "is_template_graphic_text": true!
-   - Only exclude tiny physical background scene text in other languages (such as small Chinese movie poster credits, street signs, or podium plaques).
-   - Do NOT include logos or website URLs in text_regions.
-   - Set "box_2d": [ymin, xmin, ymax, xmax] covering 100% of the letters inside that banner/box/badge: from the TOP of the FIRST line to the BOTTOM of the LAST line (multi-line cards often have 4-6 lines - never cut off the last line!). Prefer the full card/banner rectangle.
-   - "original_text" must contain ALL lines, and each translation must translate ALL lines completely.
-   - Translate each region completely and naturally into journalistic:
-     * "fa": Persian / Dari (ظپط§ط±ط³غŒ / ط¯ط±غŒ)
-     * "ps": Pashto (ظ¾عڑطھظˆ)
-     * "ur": Urdu (ط§ط±ط¯ظˆ)
-4. "new_logo_box": Recommend [ymin, xmin, ymax, xmax] to place our new brand logo (if an old corner/header logo was detected, place it in that exact header/corner area; otherwise pick a clean top-left or top-right corner away from faces and headline banners).
-{"5. Set 'content_type' to 'article' if this is an opinion/commentary/essay piece, else 'news', and generate full journalistic post titles, bodies, and hashtags in 'generated_captions'." if need_caption else ""}
-
-Article context hint:
-{article_hint[:1500]}
-
-Return STRICT JSON only:
-{{
-  "has_embedded_text": true,
-  "old_logos": [{{"box_2d": [20, 50, 150, 175], "kind": "logo"}}],
-  "modesty_blur_regions": [
-    {{"box_2d": [120, 340, 380, 520], "part": "head_face_neck"}}
-  ],
-  "text_regions": [
-    {{
-      "box_2d": [170, 45, 235, 915],
-      "role": "banner",
-      "is_template_graphic_text": true,
-      "original_text": "...",
-      "fa": "...",
-      "ps": "...",
-      "ur": "..."
-    }}
-  ],
-  "new_logo_box": [20, 35, 145, 220]{caption_schema}
-}}"""
-
+def _invoke_vision_json(b64, mime_type, prompt, gemini_key, gemini_model, openrouter_key, timeout=85):
     errors = []
     if gemini_key:
-        model_pool = list(dict.fromkeys([
-            gemini_model or "gemini-3.5-flash-lite",
-            "gemini-3.5-flash-lite",
-            "gemini-3.7-flash",
-            "gemini-3.1-flash-lite",
-            "gemini-3.5-flash",
-        ]))
-        for model in model_pool:
+        # Always prioritize high-accuracy full Flash/Pro models over flash-lite!
+        pool = list(dict.fromkeys(
+            PRIMARY_GEMINI_MODELS[:5]
+            + ([gemini_model] if gemini_model else [])
+            + PRIMARY_GEMINI_MODELS[5:]
+        ))
+        for model in pool:
             try:
                 payload = json.dumps({
                     "contents": [{
@@ -238,7 +190,7 @@ Return STRICT JSON only:
                     method="POST",
                     headers={"Content-Type": "application/json"},
                     data=payload,
-                    timeout=75,
+                    timeout=timeout,
                 )
                 resp = json.loads(raw.decode("utf-8"))
                 txt = "".join(p.get("text", "") for p in resp["candidates"][0]["content"]["parts"])
@@ -247,7 +199,7 @@ Return STRICT JSON only:
                 errors.append(f"gemini({model}): {e}")
 
     if openrouter_key:
-        for model in ["google/gemini-2.0-flash-001", "google/gemini-2.5-flash"]:
+        for model in PRIMARY_OPENROUTER_VISION_MODELS:
             try:
                 payload = json.dumps({
                     "model": model,
@@ -268,7 +220,7 @@ Return STRICT JSON only:
                         "Authorization": f"Bearer {openrouter_key}",
                     },
                     data=payload,
-                    timeout=75,
+                    timeout=timeout,
                 )
                 resp = json.loads(raw.decode("utf-8"))
                 txt = resp["choices"][0]["message"]["content"]
@@ -277,6 +229,127 @@ Return STRICT JSON only:
                 errors.append(f"openrouter({model}): {e}")
 
     raise RuntimeError("Vision analysis failed: " + " | ".join(errors))
+
+
+def detect_uncovered_women_precise(b64, mime_type, gemini_key, gemini_model, openrouter_key):
+    """
+    Dedicated second-pass person scanner for multi-person / crowd / group photographs.
+    Scans row-by-row from left to right so EVERY uncovered woman gets her OWN tight individual
+    head+face+neck (and any open neckline) bounding box, and ZERO men or crowd blobs are blurred!
+    """
+    prompt = """You are a high-precision human face & modesty detector inspecting a news photograph.
+All coordinates MUST be integers [ymin, xmin, ymax, xmax] scaled 0..1000.
+
+Scan EVERY single person in the image systematically from LEFT to RIGHT across ALL rows (front seated row, standing far-left/far-right edges, middle row, back row):
+1. Identify ONLY female individuals (women/girls) whose hair/head is uncovered (bare head, no hijab/headscarf covering hair) OR whose chest/neckline is visibly open/low.
+2. For EACH uncovered woman, output ONE TIGHT INDIVIDUAL box around ONLY THAT SINGLE WOMAN:
+   - "part": "head_face_neck" -> tightly frames ONLY her hair, face, and neck (do NOT include her shoulders/jacket/body, and NEVER include any man or adjacent person in her box!).
+   - "part": "chest_neckline" -> ONLY if she has an open/exposed chest, collarbone, or low neckline, tightly frame just that exposed neckline area.
+3. STRICT PROHIBITIONS:
+   - NEVER output a wide box covering multiple people or a group/row! Every woman MUST have her own separate small box!
+   - NEVER include men or boys (even men with glasses or longer hair — look carefully at facial features and clothing).
+   - Do NOT blur the face of a woman wearing a proper headscarf/hijab covering her hair.
+
+Return STRICT JSON only:
+{
+  "modesty_blur_regions": [
+    {"box_2d": [230, 375, 315, 455], "part": "head_face_neck"}
+  ]
+}"""
+    res = _invoke_vision_json(b64, mime_type, prompt, gemini_key, gemini_model, openrouter_key, timeout=75)
+    return res.get("modesty_blur_regions") or []
+
+
+def call_vision_image_analysis(pil_rgb_img, gemini_key, gemini_model, openrouter_key, article_hint="", need_caption=False):
+    # Always encode PIL RGB image to clean JPEG bytes so PNG/WebP/RGBA never cause MIME 400 errors!
+    vis_img = pil_rgb_img
+    if max(vis_img.size) > 1600:
+        scale = 1600.0 / max(vis_img.size)
+        vis_img = vis_img.resize((int(vis_img.width * scale), int(vis_img.height * scale)), Image.Resampling.LANCZOS)
+    jpeg_buf = io.BytesIO()
+    vis_img.save(jpeg_buf, format="JPEG", quality=92)
+    b64 = base64.b64encode(jpeg_buf.getvalue()).decode("ascii")
+    mime_type = "image/jpeg"
+
+    caption_schema = ""
+    if need_caption:
+        caption_schema = """,
+  "content_type": "news",
+  "generated_captions": {
+    "fa": {"title": "تیتر خبری به فارسی معیار", "body": "متن کامل و دقیق خبر به فارسی روان خبری", "hashtags": ["#ترکستان_شرقی"]},
+    "ps": {"title": "په معیاري پښتو خبري سرلیک", "body": "په معیاري او روانه پښتو د خبر بشپړ متن", "hashtags": ["#ختیځ_ترکستان"]},
+    "ur": {"title": "معیاری صحافتی اردو میں خبر کی سرخی", "body": "فصیح صحافتی اردو میں خبر کا مکمل متن", "hashtags": ["#مشرقی_ترکستان"]}
+  }"""
+
+    prompt = f"""You are a senior multilingual broadcast-graphics editor localizing a news image into Persian/Dari (fa), Pashto (ps), and Urdu (ur).
+All bounding boxes MUST be integer coordinates [ymin, xmin, ymax, xmax] scaled from 0 to 1000.
+
+1. "old_logos": Detect ALL existing channel/agency/website logos, emblems, corner credits, and watermarks in ANY language (e.g. "ISTIQLAL", "RFA", "中新网", "新华社", "Chinanews.com", "www.istiqlalhaber.com", TV corner bugs).
+   - IMPORTANT: If a corner watermark has stacked lines (such as "中新网" above "Chinanews.com" or an emblem above "ISTIQLAL"), enclose ALL of it together in ONE single box so 100% of the watermark is erased! NEVER put media agency watermarks in "text_regions"!
+   - Set "kind": "url_watermark" ONLY if it is a centered bottom template website bar (like "www.istiqlalhaber.com" at the bottom of a news card); for all corner logos/agency credits set "kind": "logo".
+
+2. "people_count_estimate" & "modesty_blur_regions":
+   - Set "people_count_estimate" to the approximate number of visible people in the photograph.
+   - Inspect EVERY person carefully from left to right:
+     * For EACH woman/female person with uncovered hair / bare head (no hijab covering her hair), add ONE TIGHT INDIVIDUAL box [ymin, xmin, ymax, xmax] with "part": "head_face_neck" framing ONLY that single woman's hair, face, and neck (NEVER group multiple people into one box, and NEVER include men!).
+     * If ANY woman has an open/exposed chest, collarbone, or low neckline, add a tight box with "part": "chest_neckline" covering only that area.
+
+3. "text_regions": Detect ONLY graphic news overlays, headline banners/strips (top, middle, or bottom colored/gradient banners), news summary cards (e.g. red summary boxes), quote cards & speaker name/title labels, and category badges (like "مۇھىم خەۋەر").
+   - CRITICAL EXCLUSIONS (set "is_template_graphic_text": false or omit completely):
+     * Do NOT include media watermarks or URLs (put those in "old_logos").
+     * Do NOT include dense screenshots of external webpages, government bill-tracker tables, printed legal documents, forms, certificates, or book pages embedded as photographic evidence (e.g. an English Congress.gov webpage table with many small fields like Sponsor/Committees/Tracker), nor tiny movie-poster credit blocks or street signs!
+   - Set "box_2d": [ymin, xmin, ymax, xmax] covering 100% of the letters inside that banner/card/badge from the TOP of the FIRST line to the BOTTOM of the LAST line.
+   - EDITORIAL TRANSLATION QUALITY (HIGHEST PRIORITY):
+     * Translate 100% of the lines in each region with BBC/Al-Jazeera broadcast-editor fluency — NEVER produce awkward word-for-word literal calques!
+     * "fa" (Persian/Dari): فارسی معیار، روان و فصیح روزنامه‌نگاری («ترکستان شرقی»، «اویغور»، دستور زبان و واژگان کاملاً طبیعی خبری).
+     * "ps" (Pashto): معیاري، فصیحه او روانه خبري پښتو («ختیځ ترکستان»، سوچه او طبیعي خبري جملې).
+     * "ur" (Urdu): فصیح، سلیس اور معیاری صحافتی اردو («مشرقی ترکستان»، درست اردو محاورہ و گرامر، بے ربط لفظی ترجمے سے مکمل پاک).
+
+{"4. Set 'content_type' to 'article' if this is an opinion/commentary/essay piece, else 'news', and generate full journalistic post titles, bodies, and hashtags in 'generated_captions'." if need_caption else ""}
+
+Article context hint:
+{article_hint[:1500]}
+
+Return STRICT JSON only:
+{{
+  "has_embedded_text": true,
+  "people_count_estimate": 2,
+  "old_logos": [{{"box_2d": [20, 50, 150, 175], "kind": "logo"}}],
+  "modesty_blur_regions": [
+    {{"box_2d": [234, 378, 314, 454], "part": "head_face_neck"}}
+  ],
+  "text_regions": [
+    {{
+      "box_2d": [170, 45, 235, 915],
+      "role": "banner",
+      "is_template_graphic_text": true,
+      "original_text": "...",
+      "fa": "...",
+      "ps": "...",
+      "ur": "..."
+    }}
+  ]{caption_schema}
+}}"""
+
+    res = _invoke_vision_json(b64, mime_type, prompt, gemini_key, gemini_model, openrouter_key, timeout=85)
+
+    # If multi-person/crowd photo (>=3 people) or any modesty box looks suspiciously wide like a group box,
+    # run dedicated row-by-row precision woman scanner so EVERY woman is individually blurred and ZERO men/crowds get blurred!
+    ppl_est = int(res.get("people_count_estimate") or 0)
+    raw_mod = res.get("modesty_blur_regions") or []
+    has_suspicious_crowd_box = any(
+        isinstance(m.get("box_2d"), list) and len(m["box_2d"]) == 4
+        and ((m["box_2d"][3] - m["box_2d"][1]) > 180 and (m["box_2d"][3] - m["box_2d"][1]) > 1.45 * max(1, m["box_2d"][2] - m["box_2d"][0]))
+        for m in raw_mod if isinstance(m, dict)
+    )
+    if ppl_est >= 3 or has_suspicious_crowd_box:
+        try:
+            refined_mod = detect_uncovered_women_precise(b64, mime_type, gemini_key, gemini_model, openrouter_key)
+            res["modesty_blur_regions"] = refined_mod
+        except Exception:
+            pass
+
+    return res
 
 
 # ==============================================================================
@@ -416,7 +489,9 @@ def clean_text_box_preserve_shape(pil_img, x1, y1, x2, y2, role="main_card"):
     """
     arr = np.array(pil_img)
     h, w = arr.shape[:2]
-    pad = max(4, int(min(x2 - x1, y2 - y1) * 0.045))
+    # Keep outer padding tiny (2px) so nearby outer photo pixels never pollute card background estimation
+    # or overlap adjacent stacked quote/author boxes!
+    pad = 2
     sx1, sy1 = max(0, x1 - pad), max(0, y1 - pad)
     sx2, sy2 = min(w, x2 + pad), min(h, y2 + pad)
 
@@ -425,11 +500,24 @@ def clean_text_box_preserve_shape(pil_img, x1, y1, x2, y2, role="main_card"):
     if roi.size == 0 or rh < 4 or rw < 4:
         return (200, 22, 40), (255, 255, 255)
 
+    # Sample background strictly from the interior of [x1, y1, x2, y2] so borders don't inflate variance
+    ix1 = min(rw - 2, max(0, (x1 - sx1) + max(1, int((x2 - x1) * 0.03))))
+    iy1 = min(rh - 2, max(0, (y1 - sy1) + max(1, int((y2 - y1) * 0.04))))
+    ix2 = max(ix1 + 2, min(rw, (x2 - sx1) - max(1, int((x2 - x1) * 0.03))))
+    iy2 = max(iy1 + 2, min(rh, (y2 - sy1) - max(1, int((y2 - y1) * 0.04))))
+    inner_roi = roi[iy1:iy2, ix1:ix2, :]
+    inner_lum = 0.299 * inner_roi[:, :, 0] + 0.587 * inner_roi[:, :, 1] + 0.114 * inner_roi[:, :, 2]
+    ih, iw = inner_roi.shape[:2]
+
     lum = 0.299 * roi[:, :, 0] + 0.587 * roi[:, :, 1] + 0.114 * roi[:, :, 2]
 
+    # Detect whether card is light-colored (white/cream card with dark text) or dark/colored card with light text
+    med_all_lum = float(np.median(inner_lum))
+    is_light_card = med_all_lum >= 170.0
+
     # Slice horizontally into up to 16 columns so horizontal gradients (e.g. purple -> blue) are modeled smoothly!
-    num_slices = max(1, min(16, rw // 24))
-    slice_edges = np.linspace(0, rw, num_slices + 1, dtype=int)
+    num_slices = max(1, min(16, iw // 20))
+    slice_edges = np.linspace(0, iw, num_slices + 1, dtype=int)
     slice_bgs = []
     slice_stds = []
     slice_centers = []
@@ -438,18 +526,26 @@ def clean_text_box_preserve_shape(pil_img, x1, y1, x2, y2, role="main_card"):
         cx1, cx2 = slice_edges[i], slice_edges[i + 1]
         if cx2 <= cx1:
             continue
-        sub = roi[:, cx1:cx2, :]
-        sub_lum = lum[:, cx1:cx2]
-        # Exclude bright text pixels (both bright white AND bright golden-yellow have higher luminance than dark banners!)
-        p65 = np.percentile(sub_lum, 62)
-        dark_or_mid = sub_lum <= p65
-        if np.count_nonzero(dark_or_mid) > 15:
-            cand = sub[dark_or_mid]
-            # If saturated colored box (like red card), prefer saturated background pixels over dark navy corners
-            sat_cand = cand[(np.max(cand, axis=1) - np.min(cand, axis=1)) > 50]
-            if len(sat_cand) > 0.30 * len(cand):
-                med = np.median(sat_cand, axis=0)
-                std = float(np.mean(np.std(sat_cand, axis=0)))
+        sub = inner_roi[:, cx1:cx2, :]
+        sub_lum = inner_lum[:, cx1:cx2]
+        if is_light_card:
+            # Exclude dark ink pixels on white/light cards
+            p38 = np.percentile(sub_lum, 38)
+            bg_mask = sub_lum >= p38
+        else:
+            # Exclude bright text pixels on dark/red/blue/purple cards
+            p62 = np.percentile(sub_lum, 62)
+            bg_mask = sub_lum <= p62
+        if np.count_nonzero(bg_mask) > 12:
+            cand = sub[bg_mask]
+            if not is_light_card:
+                sat_cand = cand[(np.max(cand, axis=1) - np.min(cand, axis=1)) > 50]
+                if len(sat_cand) > 0.30 * len(cand):
+                    med = np.median(sat_cand, axis=0)
+                    std = float(np.mean(np.std(sat_cand, axis=0)))
+                else:
+                    med = np.median(cand, axis=0)
+                    std = float(np.mean(np.std(cand, axis=0)))
             else:
                 med = np.median(cand, axis=0)
                 std = float(np.mean(np.std(cand, axis=0)))
@@ -458,25 +554,23 @@ def clean_text_box_preserve_shape(pil_img, x1, y1, x2, y2, role="main_card"):
             std = 25.0
         slice_bgs.append(med)
         slice_stds.append(std)
-        slice_centers.append(0.5 * (cx1 + cx2))
+        slice_centers.append(float(ix1) + 0.5 * (cx1 + cx2))
 
     mean_local_std = float(np.mean(slice_stds)) if slice_stds else 30.0
     overall_bg = np.median(np.array(slice_bgs), axis=0)
     bg_rgb = tuple(int(round(c)) for c in overall_bg)
     bg_lum = 0.299 * bg_rgb[0] + 0.587 * bg_rgb[1] + 0.114 * bg_rgb[2]
 
-    # Detect original text color (preserve golden-yellow text if banner originally used golden-yellow!)
-    bright_pixels = roi[lum > max(150.0, bg_lum + 45.0)]
-    text_rgb = (255, 255, 255)
-    if len(bright_pixels) > 30:
-        med_txt = np.median(bright_pixels, axis=0)
-        if med_txt[0] > 195 and med_txt[1] > 145 and med_txt[2] < 95 and (med_txt[0] - med_txt[2]) > 105:
-            text_rgb = (255, 218, 68)  # Crisp broadcast golden-yellow matching original banner style!
-    elif bg_lum >= 165:
-        text_rgb = (16, 22, 38)
+    # Detect if original banner used golden-yellow broadcast text
+    used_golden_yellow = False
+    if bg_lum < 145.0:
+        bright_pixels = inner_roi[inner_lum > max(150.0, bg_lum + 45.0)]
+        if len(bright_pixels) > 25:
+            med_txt = np.median(bright_pixels, axis=0)
+            if med_txt[0] > 195 and med_txt[1] > 145 and med_txt[2] < 95 and (med_txt[0] - med_txt[2]) > 105:
+                used_golden_yellow = True
 
-    if mean_local_std < 42.0 and len(slice_bgs) >= 1:
-        # Build smooth interpolated 2D gradient background across width rw
+    if mean_local_std < 45.0 and len(slice_bgs) >= 1:
         x_coords = np.arange(rw, dtype=np.float32)
         bg_field = np.zeros((rh, rw, 3), dtype=np.float32)
         centers_arr = np.array(slice_centers, dtype=np.float32)
@@ -489,16 +583,15 @@ def clean_text_box_preserve_shape(pil_img, x1, y1, x2, y2, role="main_card"):
         diff_from_bg = np.linalg.norm(roi - bg_field, axis=2)
 
         if bg_lum < 160:
-            glyph_mask = ((lum > local_bg_lum + 20) & (diff_from_bg > 26)) | (diff_from_bg > 58)
+            glyph_mask = ((lum > local_bg_lum + 18) & (diff_from_bg > 24)) | (diff_from_bg > 54)
+            near_box = (diff_from_bg < 90) | (lum > local_bg_lum + 18)
         else:
-            glyph_mask = (lum < local_bg_lum - 20) & (diff_from_bg > 26)
+            glyph_mask = ((lum < local_bg_lum - 18) & (diff_from_bg > 24)) | (diff_from_bg > 54)
+            near_box = (diff_from_bg < 90) | (lum < local_bg_lum - 18)
 
-        # Avoid painting outside slanted badge corners (keep pixels that belong to the banner/box)
-        near_box = (diff_from_bg < 88) | (lum > local_bg_lum + 20)
         valid_zone = np.array(
             Image.fromarray((near_box.astype(np.uint8) * 255), mode="L").filter(ImageFilter.MaxFilter(5))
         ) > 0
-
         dilated = np.array(
             Image.fromarray((glyph_mask.astype(np.uint8) * 255), mode="L").filter(ImageFilter.MaxFilter(9))
         ) > 0
@@ -509,18 +602,26 @@ def clean_text_box_preserve_shape(pil_img, x1, y1, x2, y2, role="main_card"):
         roi_out[paint_mask] = bg_uint8[paint_mask]
         arr[sy1:sy2, sx1:sx2, :3] = roi_out
         pil_img.paste(Image.fromarray(arr), (0, 0))
-        return bg_rgb, text_rgb
+        final_bg = bg_rgb
     else:
         # Complex photo background behind floating headline: inpaint & draw sleek rounded broadcast banner
-        inpaint_rect_bilinear(arr, sx1, sy1, sx2, sy2)
+        inpaint_rect_bilinear(arr, x1, y1, x2, y2)
         base = Image.fromarray(arr).convert("RGBA")
         overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
         odraw = ImageDraw.Draw(overlay)
-        radius = max(8, int(min(sx2 - sx1, sy2 - sy1) * 0.14))
-        card_color = (196, 20, 38, 240) if role in ("badge", "main_card") else (16, 30, 68, 236)
-        odraw.rounded_rectangle([sx1, sy1, sx2, sy2], radius=radius, fill=card_color)
+        radius = max(6, int(min(x2 - x1, y2 - y1) * 0.12))
+        card_color = (196, 20, 38, 242) if role in ("badge", "main_card") else (16, 30, 68, 242)
+        odraw.rounded_rectangle([x1, y1, x2, y2], radius=radius, fill=card_color)
         pil_img.paste(Image.alpha_composite(base, overlay).convert("RGB"), (0, 0))
-        return card_color[:3], text_rgb
+        final_bg = card_color[:3]
+
+    # MANDATORY CONTRAST GUARANTEE: NEVER allow dark text on a dark card or white text on a white card!
+    final_lum = 0.299 * final_bg[0] + 0.587 * final_bg[1] + 0.114 * final_bg[2]
+    if final_lum < 148.0:
+        final_text_rgb = (255, 218, 68) if used_golden_yellow else (255, 255, 255)
+    else:
+        final_text_rgb = (15, 23, 42)
+    return final_bg, final_text_rgb
 
 
 def render_text_in_box(pil_img, text, x1, y1, x2, y2, text_rgb=(255, 255, 255), is_badge=False, font_family="Noto Sans Arabic Bold"):
@@ -600,101 +701,101 @@ def render_text_in_box(pil_img, text, x1, y1, x2, y2, text_rgb=(255, 255, 255), 
 
 def apply_feathered_modesty_blur(pil_img, modesty_regions):
     """
-    Applies a smooth, natural ~30% optical soft-focus blur over uncovered women's
-    hair+face+neck and/or exposed chest/neckline regions using elliptical masks with wide
-    Gaussian feathering so the blur melts invisibly into the surrounding photograph
-    with zero harsh borders!
+    Surgical, per-woman elliptical soft-focus blur:
+    - Each uncovered woman's hair+face+neck (and any open chest/neckline) is blurred AT HER EXACT
+      INDIVIDUAL SCALE using a local cropped patch so:
+        1) Close-up portraits get a rich, uniform, high-quality veil covering 100% of hair, face & neck;
+        2) Women in group/crowd photos get blurred strictly on THEIR OWN head/neck without EVER
+           spilling a blurry cloud onto neighboring people!
     """
     if not modesty_regions:
         return
 
     w, h = pil_img.size
-    valid_px_boxes = []
     for reg in modesty_regions:
         box = reg.get("box_2d") if isinstance(reg, dict) else reg
+        part = (reg.get("part") or "head_face_neck") if isinstance(reg, dict) else "head_face_neck"
         if not isinstance(box, list) or len(box) != 4:
             continue
         px = norm_box_to_px(box, w, h, pad_px=0)
-        if px:
-            x1, y1, x2, y2 = px
-            bw, bh = x2 - x1, y2 - y1
-            # Expand (~15%) so hair edges, neck sides, and neckline are comfortably covered
-            ex = int(round(bw * 0.15))
-            ey = int(round(bh * 0.12))
-            nx1 = max(0, x1 - ex)
-            ny1 = max(0, y1 - ey)
-            nx2 = min(w, x2 + ex)
-            ny2 = min(h, y2 + ey)
-            valid_px_boxes.append((nx1, ny1, nx2, ny2))
+        if not px:
+            continue
+        x1, y1, x2, y2 = px
+        bw, bh = x2 - x1, y2 - y1
+        if bw < 6 or bh < 6:
+            continue
 
-    if not valid_px_boxes:
-        return
+        # Guardrail: reject any hallucinated wide crowd rectangle that spans multiple people
+        if part == "head_face_neck":
+            if bw > w * 0.42 or bh > h * 0.48 or (bw > w * 0.15 and bw > bh * 1.65):
+                continue
 
-    # Group regions by similar scale or process seamlessly on unified image
-    # Note: adjacent head_face_neck + chest_neckline boxes fuse together when drawn onto a shared mask!
-    avg_dim = float(np.mean([min(b[2] - b[0], b[3] - b[1]) for b in valid_px_boxes]))
-    long_side = float(max(w, h))
-    # CONSISTENT standard-strength blur: never weaker than ~2.2% of the image size,
-    # so small/tight AI boxes no longer produce a faint, washed-out blur.
-    blur_radius = max(16.0, min(36.0, max(avg_dim * 0.13, long_side * 0.022)))
-    feather_radius = max(12.0, min(40.0, max(avg_dim * 0.16, long_side * 0.014)))
+        # Tight individual margin (~8%) covers hair edges & neck cleanly without touching neighbors
+        ex = max(2, int(round(bw * 0.08)))
+        ey = max(2, int(round(bh * 0.08)))
+        nx1 = max(0, x1 - ex)
+        ny1 = max(0, y1 - ey)
+        nx2 = min(w, x2 + ex)
+        ny2 = min(h, y2 + ey)
+        ew, eh = nx2 - nx1, ny2 - ny1
+        dim = float(min(ew, eh))
 
-    mask = Image.new("L", (w, h), 0)
-    mdraw = ImageDraw.Draw(mask)
-    # Grow each ellipse outward by the feather width so the WHOLE face/hair/neck stays at
-    # full blur strength and only the outer rim fades smoothly into the photo.
-    grow = int(round(feather_radius * 0.9))
-    for nx1, ny1, nx2, ny2 in valid_px_boxes:
-        mdraw.ellipse([max(0, nx1 - grow), max(0, ny1 - grow), min(w, nx2 + grow), min(h, ny2 + grow)], fill=255)
+        # Calibrate blur & feather strictly to THIS individual woman's head/neck pixel size!
+        blur_r = max(4.2, min(23.0, dim * 0.21))
+        feather_r = max(2.0, min(12.5, dim * 0.12))
+        core_grow = max(1, int(round(feather_r * 0.35)))
+        margin = int(round(feather_r * 2.5 + blur_r + 6))
 
-    # Wide Gaussian feathering makes the blur boundary melt smoothly into the photo!
-    feathered_mask = mask.filter(ImageFilter.GaussianBlur(radius=feather_radius))
-    blurred_img = pil_img.filter(ImageFilter.GaussianBlur(radius=blur_radius))
+        cx1 = max(0, nx1 - margin)
+        cy1 = max(0, ny1 - margin)
+        cx2 = min(w, nx2 + margin)
+        cy2 = min(h, ny2 + margin)
 
-    composited = Image.composite(blurred_img, pil_img, feathered_mask)
-    pil_img.paste(composited, (0, 0))
-    del mask, feathered_mask, blurred_img, composited
+        patch = pil_img.crop((cx1, cy1, cx2, cy2))
+        blurred_patch = patch.filter(ImageFilter.GaussianBlur(radius=blur_r))
+
+        mask = Image.new("L", (cx2 - cx1, cy2 - cy1), 0)
+        mdraw = ImageDraw.Draw(mask)
+        mdraw.ellipse(
+            [
+                max(0, (nx1 - cx1) - core_grow),
+                max(0, (ny1 - cy1) - core_grow),
+                min(cx2 - cx1, (nx2 - cx1) + core_grow),
+                min(cy2 - cy1, (ny2 - cy1) + core_grow),
+            ],
+            fill=255,
+        )
+        feathered_mask = mask.filter(ImageFilter.GaussianBlur(radius=feather_r))
+        comp_patch = Image.composite(blurred_patch, patch, feathered_mask)
+        pil_img.paste(comp_patch, (cx1, cy1))
+        del patch, blurred_patch, mask, feathered_mask, comp_patch
+
     gc.collect()
 
 
-def stamp_brand_logo(pil_img, logo_path, new_logo_box, removed_logo_boxes, forbidden_boxes=None):
+def get_fixed_top_left_logo_rect(w, h, logo_w_orig=866, logo_h_orig=705):
+    target_w = max(78, min(178, int(round(w * 0.128))))
+    target_h = int(round(logo_h_orig * (target_w / float(max(1, logo_w_orig)))))
+    dest_x = max(12, int(round(w * 0.024)))
+    dest_y = max(10, int(round(h * 0.020)))
+    return dest_x, dest_y, dest_x + target_w, dest_y + target_h
+
+
+def stamp_brand_logo(pil_img, logo_path, new_logo_box=None, removed_logo_boxes=None, forbidden_boxes=None):
     """
-    Stamps the HD 866x705 'طµط¯ط§غŒ طھط±ع©ط³طھط§ظ† ط´ط±ظ‚غŒ' logo at ~20% width with crisp UnsharpMask
-    and universal contrast glow/shadow so it looks vivid, opaque, and sharp on ANY background!
+    ALWAYS stamps the HD 866x705 'صدای ترکستان شرقی' logo at a FIXED, CONSISTENT TOP-LEFT position
+    with crisp UnsharpMask and contrast shadow/rim so it never wanders around different corners!
     """
     if not os.path.exists(logo_path):
-        return
+        return None
     logo = Image.open(logo_path).convert("RGBA")
     w, h = pil_img.size
 
-    target_w = max(84, min(195, int(round(w * 0.135))))
-    target_h = int(round(logo.height * (target_w / float(logo.width))))
-
-    px_box = None
-    if removed_logo_boxes:
-        px_box = norm_box_to_px(removed_logo_boxes[0], w, h)
-    if not px_box and new_logo_box and len(new_logo_box) == 4:
-        px_box = norm_box_to_px(new_logo_box, w, h)
-
-    if px_box:
-        bx1, by1, bx2, by2 = px_box
-        cx, cy = (bx1 + bx2) // 2, (by1 + by2) // 2
-        dest_x = max(14, min(w - target_w - 14, min(bx1, cx - target_w // 2)))
-        dest_y = max(10, min(h - target_h - 10, min(by1, cy - target_h // 2)))
-    else:
-        dest_x = int(round(w * 0.03))
-        dest_y = int(round(h * 0.02))
-
-    # Ensure logo does not collide with an upper headline banner if placed near top
-    if forbidden_boxes:
-        for fx1, fy1, fx2, fy2 in forbidden_boxes:
-            overlap_x = not (dest_x + target_w < fx1 or dest_x > fx2)
-            overlap_y = not (dest_y + target_h < fy1 or dest_y > fy2)
-            if overlap_x and overlap_y and fy1 > target_h * 0.65:
-                dest_y = max(4, fy1 - target_h - 4)
+    lx1, ly1, lx2, ly2 = get_fixed_top_left_logo_rect(w, h, logo.width, logo.height)
+    target_w, target_h = lx2 - lx1, ly2 - ly1
+    dest_x, dest_y = lx1, ly1
 
     logo_resized = logo.resize((target_w, target_h), Image.Resampling.LANCZOS)
-    # Sharpen RGB channels cleanly after downscaling for razor-crisp small calligraphy edges
     r_ch, g_ch, b_ch, a_ch = logo_resized.split()
     rgb_sharp = Image.merge("RGB", (r_ch, g_ch, b_ch)).filter(
         ImageFilter.UnsharpMask(radius=0.9, percent=145, threshold=1)
@@ -708,13 +809,11 @@ def stamp_brand_logo(pil_img, logo_path, new_logo_box, removed_logo_boxes, forbi
 
     base_rgba = pil_img.convert("RGBA")
     if mean_lum > 95.0:
-        # Tight crisp dark drop-shadow so yellow & cyan pop cleanly without blurry halo
         halo_a = a_ch.filter(ImageFilter.GaussianBlur(radius=1.6))
         shadow = Image.new("RGBA", logo_resized.size, (6, 14, 34, 0))
         shadow.putalpha(halo_a.point(lambda p: min(220, int(p * 0.82))))
         base_rgba.alpha_composite(shadow, dest=(dest_x + 1, dest_y + 1))
     else:
-        # Tight subtle edge separation on very dark backgrounds
         rim_a = a_ch.filter(ImageFilter.GaussianBlur(radius=1.5))
         rim = Image.new("RGBA", logo_resized.size, (255, 255, 255, 0))
         rim.putalpha(rim_a.point(lambda p: min(55, int(p * 0.18))))
@@ -722,22 +821,23 @@ def stamp_brand_logo(pil_img, logo_path, new_logo_box, removed_logo_boxes, forbi
 
     base_rgba.alpha_composite(logo_resized, dest=(dest_x, dest_y))
     pil_img.paste(base_rgba.convert("RGB"), (0, 0))
+    return (lx1, ly1, lx2, ly2)
 
 
-def stamp_website_url_slot(pil_img, lang, url_slots):
+def stamp_website_url_slot(pil_img, lang, url_slots, occupied_boxes=None):
     """
     Writes the language-specific website address (e.g. sadaye-turkistansharqi.com/fa)
-    into the image's website URL slot (or draws a sleek bottom pill if the image had none).
+    into the image's website URL slot, or draws a compact non-overlapping bottom pill.
     """
     _, short_site = LANG_SITE_URLS.get(lang, LANG_SITE_URLS["fa"])
     w, h = pil_img.size
+    occupied_boxes = occupied_boxes or []
 
     if url_slots:
-        # Use existing website URL slot (widened cleanly so the 29-char domain is big & readable!)
         ux1, uy1, ux2, uy2, bg_rgb = url_slots[0]
         cx = (ux1 + ux2) // 2
-        min_w = int(round(w * 0.54))
-        slot_h = max(int(round(h * 0.036)), uy2 - uy1 + 4)
+        min_w = int(round(w * 0.48))
+        slot_h = max(int(round(h * 0.034)), uy2 - uy1 + 4)
         cy = (uy1 + uy2) // 2
         nx1 = max(16, min(ux1, cx - min_w // 2))
         nx2 = min(w - 16, max(ux2, cx + min_w // 2))
@@ -756,13 +856,35 @@ def stamp_website_url_slot(pil_img, lang, url_slots):
         txt_col = (255, 255, 255) if bg_lum < 165 else (14, 22, 42)
         render_text_in_box(pil_img, short_site, nx1, ny1, nx2, ny2, text_rgb=txt_col, is_badge=True, font_family="Noto Sans Bold")
     else:
-        # Draw a sleek bottom-center broadcast website pill
-        pill_w = int(round(w * 0.54))
-        pill_h = max(24, int(round(h * 0.042)))
-        nx1 = (w - pill_w) // 2
-        nx2 = nx1 + pill_w
-        ny2 = h - max(8, int(round(h * 0.016)))
+        # Compact refined bottom website pill — automatically avoids colliding with any bottom quote/subtitle box!
+        pill_w = max(185, int(round(w * 0.36)))
+        pill_h = max(20, int(round(h * 0.033)))
+        ny2 = h - max(6, int(round(h * 0.014)))
         ny1 = max(4, ny2 - pill_h)
+        margin_x = max(10, int(round(w * 0.022)))
+
+        candidates_x = [
+            (w - pill_w) // 2,          # bottom-center (default)
+            w - pill_w - margin_x,      # bottom-right
+            margin_x,                   # bottom-left
+        ]
+        chosen_x1 = candidates_x[0]
+        best_overlap = None
+        for cx1 in candidates_x:
+            cx2 = cx1 + pill_w
+            ov_area = 0
+            for bx1, by1, bx2, by2 in occupied_boxes:
+                ix = max(0, min(cx2, bx2) - max(cx1, bx1))
+                iy = max(0, min(ny2, by2) - max(ny1, by1))
+                ov_area += ix * iy
+            if best_overlap is None or ov_area < best_overlap:
+                best_overlap = ov_area
+                chosen_x1 = cx1
+            if ov_area == 0:
+                break
+
+        nx1 = chosen_x1
+        nx2 = nx1 + pill_w
 
         base = pil_img.convert("RGBA")
         ov = Image.new("RGBA", base.size, (0, 0, 0, 0))
@@ -772,8 +894,8 @@ def stamp_website_url_slot(pil_img, lang, url_slots):
             [nx1, ny1, nx2, ny2],
             radius=rad,
             fill=(10, 22, 54, 232),
-            outline=(250, 204, 21, 210),
-            width=max(1, int(round(w * 0.002))),
+            outline=(250, 204, 21, 205),
+            width=max(1, int(round(w * 0.0018))),
         )
         pil_img.paste(Image.alpha_composite(base, ov).convert("RGB"), (0, 0))
         render_text_in_box(pil_img, short_site, nx1, ny1, nx2, ny2, text_rgb=(255, 255, 255), is_badge=True, font_family="Noto Sans Bold")
@@ -825,7 +947,10 @@ def process_single_image_three_langs(img_path, out_dir, prefix, logo_path, gemin
         if not isinstance(box, list) or len(box) != 4:
             continue
         kind = lg.get("kind", "logo")
-        if kind == "url_watermark":
+        ymin_n, xmin_n, ymax_n, xmax_n = [int(v) for v in box]
+        # Only treat centered bottom template URL footers as reusable URL slots; erase corner watermarks cleanly!
+        is_centered_bottom_url = (kind == "url_watermark" and ymin_n >= 760 and 150 <= ((xmin_n + xmax_n) // 2) <= 850)
+        if is_centered_bottom_url:
             px = norm_box_to_px(box, w, h, pad_px=3)
             if px:
                 bg_rgb, _ = clean_text_box_preserve_shape(clean_base, px[0], px[1], px[2], px[3], role="badge")
@@ -842,25 +967,40 @@ def process_single_image_three_langs(img_path, out_dir, prefix, logo_path, gemin
     forbidden_for_logo = []
     other_text_px = [norm_box_to_px(r["box_2d"], w, h, pad_px=0) for r in text_regions]
     for idx, reg in enumerate(text_regions):
-        px = norm_box_to_px(reg["box_2d"], w, h, pad_px=3)
+        px = norm_box_to_px(reg["box_2d"], w, h, pad_px=2)
         if not px:
             continue
         role = reg.get("role", "main_card")
-        # Grow the AI box to the real card edges so NO leftover original line survives under the translation
-        blocked = [s[:4] for s in url_slots] + [b for j, b in enumerate(other_text_px) if b and j != idx]
-        try:
-            ex = expand_box_to_card(clean_base, px[0], px[1], px[2], px[3], blocked_boxes=blocked)
-        except Exception:
+        # Grow box to full card edges only on main cards/banners (with a 6px buffer from adjacent text/URL boxes)
+        blocked = [
+            (max(0, bx[0] - 6), max(0, bx[1] - 6), min(w, bx[2] + 6), min(h, bx[3] + 6))
+            for bx in ([s[:4] for s in url_slots] + [b for j, b in enumerate(other_text_px) if b and j != idx])
+        ]
+        if role in ("main_card", "banner") and len(text_regions) <= 3:
+            try:
+                ex = expand_box_to_card(clean_base, px[0], px[1], px[2], px[3], blocked_boxes=blocked)
+            except Exception:
+                ex = px
+        else:
             ex = px
-        # Erase over the whole card area, but render the new text with a comfortable inner margin
         _, text_rgb = clean_text_box_preserve_shape(clean_base, ex[0], ex[1], ex[2], ex[3], role=role)
-        mx = int((ex[2] - ex[0]) * 0.04)
-        my = int((ex[3] - ex[1]) * 0.06)
+        mx = int((ex[2] - ex[0]) * 0.035)
+        my = int((ex[3] - ex[1]) * 0.05)
         render_px = (min(px[0], ex[0] + mx), min(px[1], ex[1] + my), max(px[2], ex[2] - mx), max(px[3], ex[3] - my))
         prepared_regions.append((render_px, text_rgb, role == "badge", reg))
         forbidden_for_logo.append(ex)
 
-    stamp_brand_logo(clean_base, logo_path, new_logo_box, removed_main_logos, forbidden_boxes=forbidden_for_logo)
+    logo_rect = stamp_brand_logo(clean_base, logo_path, new_logo_box, removed_main_logos, forbidden_boxes=forbidden_for_logo)
+
+    # If any upper banner sits in the top-left where our fixed logo was stamped, shift its text start to the right of the logo!
+    if logo_rect:
+        lx1, ly1, lx2, ly2 = logo_rect
+        adjusted_regions = []
+        for (rx1, ry1, rx2, ry2), text_rgb, is_badge, reg in prepared_regions:
+            if ry1 < ly2 + 6 and ry2 > ly1 - 4 and rx1 < lx2 + 8 and (rx2 - (lx2 + 10)) >= int(w * 0.34):
+                rx1 = lx2 + 10
+            adjusted_regions.append(((rx1, ry1, rx2, ry2), text_rgb, is_badge, reg))
+        prepared_regions = adjusted_regions
 
     # Always generate per-language high-definition image because each language gets its own website URL!
     outputs = {"vision": vision}
@@ -870,7 +1010,7 @@ def process_single_image_three_langs(img_path, out_dir, prefix, logo_path, gemin
             tr_txt = (reg.get(lang) or "").strip()
             if tr_txt:
                 render_text_in_box(canvas, tr_txt, px[0], px[1], px[2], px[3], text_rgb=text_rgb, is_badge=is_badge)
-        stamp_website_url_slot(canvas, lang, url_slots)
+        stamp_website_url_slot(canvas, lang, url_slots, occupied_boxes=forbidden_for_logo)
         out_p = os.path.join(out_dir, f"{prefix}_{lang}.jpg")
         # 4:4:4 full chroma (subsampling=0) + quality=96 keeps cyan/yellow logo & text razor sharp!
         canvas.save(out_p, "JPEG", quality=96, subsampling=0)
@@ -944,9 +1084,9 @@ def gemini_upload_and_analyze_video(video_path, gemini_key, gemini_model, articl
         if need_caption:
             caption_schema = """,
   "generated_captions": {
-    "fa": {"title": "طھغŒطھط± ظˆغŒط¯غŒظˆ ط¨ظ‡ ظپط§ط±ط³غŒ", "body": "ط´ط±ط­ ع©ط§ظ…ظ„ ط®ط¨ط± ظˆغŒط¯غŒظˆغŒغŒ ط¨ظ‡ ظپط§ط±ط³غŒ", "hashtags": ["#طھط±ع©ط³طھط§ظ†_ط´ط±ظ‚غŒ"]},
-    "ps": {"title": "ط¯ ظˆغŒع‰غŒظˆ ط³ط±ظ„غŒع© ظ¾ظ‡ ظ¾عڑطھظˆ", "body": "ظ¾ظ‡ ظ¾عڑطھظˆ ع©غگ ط¯ ظˆغŒع‰غŒظˆ ط¨ط´ظ¾ع“ ط®ط¨ط±", "hashtags": ["#ط®طھغŒعپ_طھط±ع©ط³طھط§ظ†"]},
-    "ur": {"title": "ط§ط±ط¯ظˆ ظ…غŒع؛ ظˆغŒعˆغŒظˆ ع©غŒ ط³ط±ط®غŒ", "body": "ط§ط±ط¯ظˆ ظ…غŒع؛ ظˆغŒعˆغŒظˆ ط®ط¨ط± ع©غŒ ظ…ع©ظ…ظ„ طھظپطµغŒظ„", "hashtags": ["#ظ…ط´ط±ظ‚غŒ_طھط±ع©ط³طھط§ظ†"]}
+    "fa": {"title": "تیتر ویدیو به فارسی", "body": "شرح کامل خبر ویدیویی به فارسی", "hashtags": ["#ترکستان_شرقی"]},
+    "ps": {"title": "د ویډیو سرلیک په پښتو", "body": "په پښتو کې د ویډیو بشپړ خبر", "hashtags": ["#ختیځ_ترکستان"]},
+    "ur": {"title": "اردو میں ویڈیو کی سرخی", "body": "اردو میں ویڈیو خبر کی مکمل تفصیل", "hashtags": ["#مشرقی_ترکستان"]}
   }"""
 
         prompt = f"""Watch this news video carefully from start to finish for automated video localization and brand logo replacement.
@@ -977,13 +1117,11 @@ Return STRICT JSON only:
   ]{caption_schema}
 }}"""
 
-        model_pool = list(dict.fromkeys([
-            gemini_model or "gemini-3.5-flash-lite",
-            "gemini-3.5-flash-lite",
-            "gemini-3.7-flash",
-            "gemini-3.1-flash-lite",
-            "gemini-3.5-flash",
-        ]))
+        model_pool = list(dict.fromkeys(
+            PRIMARY_GEMINI_MODELS[:5]
+            + ([gemini_model] if gemini_model else [])
+            + PRIMARY_GEMINI_MODELS[5:]
+        ))
         last_err = None
         for model in model_pool:
             try:
@@ -1112,10 +1250,10 @@ def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lan
     filters.append(f"ass='{escaped_ass}'")
 
     base_chain = ",".join(filters) if filters else "null"
-    logo_w = max(76, min(185, int(round(vw * 0.13))))
-    corner = meta.get("new_logo_corner", "top_left")
-    ov_x = f"{int(vw * 0.03)}" if corner != "top_right" else f"W-w-{int(vw * 0.03)}"
-    ov_y = f"{int(vh * 0.022)}"
+    logo_w = max(76, min(180, int(round(vw * 0.128))))
+    # ALWAYS place brand logo at FIXED TOP-LEFT corner on videos as well!
+    ov_x = f"{max(12, int(vw * 0.024))}"
+    ov_y = f"{max(10, int(vh * 0.020))}"
 
     graph_parts = [f"[0:v]{base_chain}[vcur0]"]
     cur_label = "vcur0"
@@ -1181,9 +1319,9 @@ def html_escape(s):
 
 def build_caption_from_generated(lang, gen_obj, content_type="news"):
     meta = {
-        "fa": ("ًں‡®ًں‡·", "#ظ…ظ‚ط§ظ„ظ‡" if content_type == "article" else "#ط§ط®ط¨ط§ط±", "â¬‡ï¸ڈ ظ…طھظ† ع©ط§ظ…ظ„ ط®ط¨ط± ط¯ط± ظ¾غŒط§ظ… ط¨ط¹ط¯غŒ â¬‡ï¸ڈ"),
-        "ps": ("ًں‡¦ًں‡«", "#ظ„غŒع©ظ†ظ‡" if content_type == "article" else "#ط®ط¨ط±ظˆظ†ظ‡", "â¬‡ï¸ڈ ط¨ط´ظ¾ع“ ط®ط¨ط± ظ¾ظ‡ ظ„ط§ظ†ط¯غگ ظ¾غŒط؛ط§ظ… ع©غگ â¬‡ï¸ڈ"),
-        "ur": ("ًں‡µًں‡°", "#ظ…ط¶ظ…ظˆظ†" if content_type == "article" else "#ط®ط¨ط±غŒع؛", "â¬‡ï¸ڈ ظ…ع©ظ…ظ„ ط®ط¨ط± ط§ع¯ظ„غ’ ظ¾غŒط؛ط§ظ… ظ…غŒع؛ â¬‡ï¸ڈ"),
+        "fa": ("🇮🇷", "#مقاله" if content_type == "article" else "#اخبار", "⬇️ متن کامل خبر در پیام بعدی ⬇️"),
+        "ps": ("🇦🇫", "#لیکنه" if content_type == "article" else "#خبرونه", "⬇️ بشپړ خبر په لاندې پیغام کې ⬇️"),
+        "ur": ("🇵🇰", "#مضمون" if content_type == "article" else "#خبریں", "⬇️ مکمل خبر اگلے پیغام میں ⬇️"),
     }[lang]
     full_site, _ = LANG_SITE_URLS.get(lang, LANG_SITE_URLS["fa"])
     title = html_escape(gen_obj.get("title") or "")
@@ -1193,7 +1331,7 @@ def build_caption_from_generated(lang, gen_obj, content_type="news"):
         (html_escape(t) if str(t).startswith("#") else f"#{html_escape(str(t).replace(' ', '_'))}")
         for t in (gen_obj.get("hashtags") or []) if str(t).strip()
     )
-    site_line = f'ًںŒگ <a href="{full_site}">{full_site}</a>'
+    site_line = f'🌐 <a href="{full_site}">{full_site}</a>'
     footer = "\n\n".join(x for x in [site_line, tags] if x)
     full_html = f"{meta[0]} <b>{title}</b>\n{cat_tag}\n\n{body}\n\n{footer}"
     short_html = f"{meta[0]} <b>{title}</b>\n{cat_tag}\n\n{body[:440]}\n\n{site_line}\n\n{meta[2]}"
