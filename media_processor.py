@@ -168,7 +168,8 @@ All bounding boxes MUST be integer coordinates [ymin, xmin, ymax, xmax] scaled f
    - IMPORTANT: ALWAYS include ANY Uyghur (ئۇيغۇرچە), Arabic, or Turkish headline banner/strip/card added onto the image (even if placed over a movie poster or photograph!) and set "is_template_graphic_text": true!
    - Only exclude tiny physical background scene text in other languages (such as small Chinese movie poster credits, street signs, or podium plaques).
    - Do NOT include logos or website URLs in text_regions.
-   - Set "box_2d": [ymin, xmin, ymax, xmax] covering 100% of the letters inside that banner/box/badge.
+   - Set "box_2d": [ymin, xmin, ymax, xmax] covering 100% of the letters inside that banner/box/badge: from the TOP of the FIRST line to the BOTTOM of the LAST line (multi-line cards often have 4-6 lines - never cut off the last line!). Prefer the full card/banner rectangle.
+   - "original_text" must contain ALL lines, and each translation must translate ALL lines completely.
    - Translate each region completely and naturally into journalistic:
      * "fa": Persian / Dari (فارسی / دری)
      * "ps": Pashto (پښتو)
@@ -311,6 +312,89 @@ def inpaint_rect_bilinear(arr, x1, y1, x2, y2):
     dx = np.minimum(xx, 1.0 - xx) + 1e-3
     patch = (dx / (dx + dy)) * v_interp + (dy / (dx + dy)) * h_interp
     arr[y1:y2, x1:x2, :3] = np.clip(patch, 0, 255).astype(np.uint8)
+
+
+def _strip_bg_match_ratio(inside_strip, new_strip, slices=8):
+    """Fraction of pixels in new_strip matching the local card background estimated from inside_strip."""
+    n = inside_strip.shape[0]
+    if n < 4:
+        return 0.0
+    edges = np.linspace(0, n, min(slices, n) + 1, dtype=int)
+    matched = 0
+    total = 0
+    for i in range(len(edges) - 1):
+        a, b = edges[i], edges[i + 1]
+        if b <= a:
+            continue
+        ins = inside_strip[a:b].astype(np.float32)
+        nw = new_strip[a:b].astype(np.float32)
+        lum = 0.299 * ins[:, 0] + 0.587 * ins[:, 1] + 0.114 * ins[:, 2]
+        thr = np.percentile(lum, 60)
+        bgpx = ins[lum <= thr]
+        bg = np.median(bgpx, axis=0) if len(bgpx) else np.median(ins, axis=0)
+        d = np.linalg.norm(nw - bg[None, :], axis=1)
+        nlum = 0.299 * nw[:, 0] + 0.587 * nw[:, 1] + 0.114 * nw[:, 2]
+        bglum = 0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2]
+        # background-like pixels OR bright glyph pixels sitting on a dark/colored card
+        ok = (d < 58) | ((bglum < 160) & (nlum > bglum + 60) & (nlum > 175))
+        matched += int(np.count_nonzero(ok))
+        total += len(nw)
+    return matched / float(max(1, total))
+
+
+def expand_box_to_card(pil_img, x1, y1, x2, y2, blocked_boxes=None, max_grow_frac=0.30):
+    """
+    Vision boxes often miss the first/last line of a multi-line news card.
+    Grow each side row-by-row / column-by-column while the strip still belongs to the same
+    solid/gradient card (background-colored or glyph pixels), stopping at the card's real edge.
+    """
+    arr = np.asarray(pil_img)[:, :, :3]
+    h, w = arr.shape[:2]
+    max_dy = int(h * max_grow_frac)
+    max_dx = int(w * max_grow_frac * 0.5)
+    blocked_boxes = blocked_boxes or []
+    MIN_RATIO = 0.80
+
+    def hits_blocked(nx1, ny1, nx2, ny2):
+        for bx1, by1, bx2, by2 in blocked_boxes:
+            if nx1 < bx2 and nx2 > bx1 and ny1 < by2 and ny2 > by1:
+                return True
+        return False
+
+    step = 2
+    grown = 0
+    while y2 + step < h and grown < max_dy:
+        if _strip_bg_match_ratio(arr[y2 - 1, x1:x2], arr[min(h - 1, y2 + step - 1), x1:x2]) < MIN_RATIO:
+            break
+        if hits_blocked(x1, y2, x2, y2 + step):
+            break
+        y2 += step
+        grown += step
+    grown = 0
+    while y1 - step >= 0 and grown < max_dy:
+        if _strip_bg_match_ratio(arr[y1, x1:x2], arr[y1 - step, x1:x2]) < MIN_RATIO:
+            break
+        if hits_blocked(x1, y1 - step, x2, y1):
+            break
+        y1 -= step
+        grown += step
+    grown = 0
+    while x2 + step < w and grown < max_dx:
+        if _strip_bg_match_ratio(arr[y1:y2, x2 - 1], arr[y1:y2, min(w - 1, x2 + step - 1)]) < MIN_RATIO:
+            break
+        if hits_blocked(x2, y1, x2 + step, y2):
+            break
+        x2 += step
+        grown += step
+    grown = 0
+    while x1 - step >= 0 and grown < max_dx:
+        if _strip_bg_match_ratio(arr[y1:y2, x1], arr[y1:y2, x1 - step]) < MIN_RATIO:
+            break
+        if hits_blocked(x1 - step, y1, x1, y2):
+            break
+        x1 -= step
+        grown += step
+    return x1, y1, x2, y2
 
 
 def clean_text_box_preserve_shape(pil_img, x1, y1, x2, y2, role="main_card"):
@@ -740,14 +824,25 @@ def process_single_image_three_langs(img_path, out_dir, prefix, logo_path, gemin
 
     prepared_regions = []
     forbidden_for_logo = []
-    for reg in text_regions:
+    other_text_px = [norm_box_to_px(r["box_2d"], w, h, pad_px=0) for r in text_regions]
+    for idx, reg in enumerate(text_regions):
         px = norm_box_to_px(reg["box_2d"], w, h, pad_px=3)
         if not px:
             continue
         role = reg.get("role", "main_card")
-        _, text_rgb = clean_text_box_preserve_shape(clean_base, px[0], px[1], px[2], px[3], role=role)
-        prepared_regions.append((px, text_rgb, role == "badge", reg))
-        forbidden_for_logo.append(px)
+        # Grow the AI box to the real card edges so NO leftover original line survives under the translation
+        blocked = [s[:4] for s in url_slots] + [b for j, b in enumerate(other_text_px) if b and j != idx]
+        try:
+            ex = expand_box_to_card(clean_base, px[0], px[1], px[2], px[3], blocked_boxes=blocked)
+        except Exception:
+            ex = px
+        # Erase over the whole card area, but render the new text with a comfortable inner margin
+        _, text_rgb = clean_text_box_preserve_shape(clean_base, ex[0], ex[1], ex[2], ex[3], role=role)
+        mx = int((ex[2] - ex[0]) * 0.04)
+        my = int((ex[3] - ex[1]) * 0.06)
+        render_px = (min(px[0], ex[0] + mx), min(px[1], ex[1] + my), max(px[2], ex[2] - mx), max(px[3], ex[3] - my))
+        prepared_regions.append((render_px, text_rgb, role == "badge", reg))
+        forbidden_for_logo.append(ex)
 
     stamp_brand_logo(clean_base, logo_path, new_logo_box, removed_main_logos, forbidden_boxes=forbidden_for_logo)
 
