@@ -147,18 +147,23 @@ def call_vision_image_analysis(pil_rgb_img, gemini_key, gemini_model, openrouter
     caption_schema = ""
     if need_caption:
         caption_schema = """,
+  "content_type": "news",
   "generated_captions": {
     "fa": {"title": "تیتر خبری به فارسی", "body": "متن کامل خبر به فارسی", "hashtags": ["#ترکستان_شرقی"]},
     "ps": {"title": "خبري سرلیک په پښتو", "body": "د خبر بشپړ متن په پښتو", "hashtags": ["#ختیځ_ترکستان"]},
     "ur": {"title": "اردو میں خبر کی سرخی", "body": "اردو میں مکمل خبر کا متن", "hashtags": ["#مشرقی_ترکستان"]}
   }"""
 
-    prompt = f"""Analyze this news graphic/image carefully for automated localization into Persian/Dari (fa), Pashto (ps), and Urdu (ur), and brand logo replacement.
+    prompt = f"""Analyze this news graphic/image carefully for automated localization into Persian/Dari (fa), Pashto (ps), and Urdu (ur), modesty privacy blur, and brand logo replacement.
 All bounding boxes MUST be integer coordinates [ymin, xmin, ymax, xmax] scaled from 0 to 1000.
 
 1. "old_logos": Detect ALL existing channel/website logos, emblems (including any brand name text directly under the emblem like "ISTIQLAL"), or website URL watermarks (like "www.istiqlalhaber.com").
    - Give [ymin, xmin, ymax, xmax] covering the entire emblem + its label, and set "kind": "logo" or "url_watermark".
-2. "text_regions": Detect ALL added news headline banners, colored or gradient headline strips across photos (such as purple/blue/red/black headline bars with Uyghur/Arabic/Turkish yellow or white text!), red news summary cards, quote overlays, and category badges (like "مۇھىم خەۋەر")!
+2. "modesty_blur_regions": Inspect ALL people visible in the photograph carefully:
+   - If ANY woman/female person has uncovered hair / bare head (not wearing a hijab/headscarf covering her hair), add a bounding box [ymin, xmin, ymax, xmax] with "part": "head_face_neck" that generously covers her ENTIRE hair, face, and neck together.
+   - If ANY woman/female person has an open/low neckline, exposed chest, collarbone, or cleavage area, add a bounding box [ymin, xmin, ymax, xmax] with "part": "chest_neckline" covering that exposed chest/neckline area.
+   - Do NOT add modesty_blur_regions for men, and do NOT blur the face of a woman who is wearing a proper hijab/headscarf covering her hair (unless her chest/neckline is open, in which case only include "chest_neckline").
+3. "text_regions": Detect ALL added news headline banners, colored or gradient headline strips across photos (such as purple/blue/red/black headline bars with Uyghur/Arabic/Turkish yellow or white text!), red news summary cards, quote overlays, and category badges (like "مۇھىم خەۋەر")!
    - IMPORTANT: ALWAYS include ANY Uyghur (ئۇيغۇرچە), Arabic, or Turkish headline banner/strip/card added onto the image (even if placed over a movie poster or photograph!) and set "is_template_graphic_text": true!
    - Only exclude tiny physical background scene text in other languages (such as small Chinese movie poster credits, street signs, or podium plaques).
    - Do NOT include logos or website URLs in text_regions.
@@ -167,8 +172,8 @@ All bounding boxes MUST be integer coordinates [ymin, xmin, ymax, xmax] scaled f
      * "fa": Persian / Dari (فارسی / دری)
      * "ps": Pashto (پښتو)
      * "ur": Urdu (اردو)
-3. "new_logo_box": Recommend [ymin, xmin, ymax, xmax] to place our new brand logo (if an old corner/header logo was detected, place it in that exact header/corner area; otherwise pick a clean top-left or top-right corner away from faces and headline banners).
-{"4. Also generate full journalistic post titles, bodies, and hashtags in 'generated_captions' based on all text in the image." if need_caption else ""}
+4. "new_logo_box": Recommend [ymin, xmin, ymax, xmax] to place our new brand logo (if an old corner/header logo was detected, place it in that exact header/corner area; otherwise pick a clean top-left or top-right corner away from faces and headline banners).
+{"5. Set 'content_type' to 'article' if this is an opinion/commentary/essay piece, else 'news', and generate full journalistic post titles, bodies, and hashtags in 'generated_captions'." if need_caption else ""}
 
 Article context hint:
 {article_hint[:1500]}
@@ -177,6 +182,9 @@ Return STRICT JSON only:
 {{
   "has_embedded_text": true,
   "old_logos": [{{"box_2d": [20, 50, 150, 175], "kind": "logo"}}],
+  "modesty_blur_regions": [
+    {{"box_2d": [120, 340, 380, 520], "part": "head_face_neck"}}
+  ],
   "text_regions": [
     {{
       "box_2d": [170, 45, 235, 915],
@@ -494,6 +502,58 @@ def render_text_in_box(pil_img, text, x1, y1, x2, y2, text_rgb=(255, 255, 255), 
     draw.text((x1 + pad_x, y1 + pad_y), text, fill=text_rgb)
 
 
+def apply_feathered_modesty_blur(pil_img, modesty_regions):
+    """
+    Applies a smooth, natural ~30% optical soft-focus blur over uncovered women's
+    hair+face+neck and/or exposed chest/neckline regions using elliptical masks with wide
+    Gaussian feathering so the blur melts invisibly into the surrounding photograph
+    with zero harsh borders!
+    """
+    if not modesty_regions:
+        return
+
+    w, h = pil_img.size
+    valid_px_boxes = []
+    for reg in modesty_regions:
+        box = reg.get("box_2d") if isinstance(reg, dict) else reg
+        if not isinstance(box, list) or len(box) != 4:
+            continue
+        px = norm_box_to_px(box, w, h, pad_px=0)
+        if px:
+            x1, y1, x2, y2 = px
+            bw, bh = x2 - x1, y2 - y1
+            # Expand slightly (~10%) so hair edges, neck sides, and neckline are comfortably covered
+            ex = int(round(bw * 0.10))
+            ey = int(round(bh * 0.10))
+            nx1 = max(0, x1 - ex)
+            ny1 = max(0, y1 - ey)
+            nx2 = min(w, x2 + ex)
+            ny2 = min(h, y2 + ey)
+            valid_px_boxes.append((nx1, ny1, nx2, ny2))
+
+    if not valid_px_boxes:
+        return
+
+    # Group regions by similar scale or process seamlessly on unified image
+    # Note: adjacent head_face_neck + chest_neckline boxes fuse together when drawn onto a shared mask!
+    avg_dim = float(np.mean([min(b[2] - b[0], b[3] - b[1]) for b in valid_px_boxes]))
+    # ~30% aesthetic soft-focus lens blur calibrated proportionally to subject size
+    blur_radius = max(5.5, min(26.0, avg_dim * 0.095))
+    feather_radius = max(10.0, min(48.0, avg_dim * 0.26))
+
+    mask = Image.new("L", (w, h), 0)
+    mdraw = ImageDraw.Draw(mask)
+    for nx1, ny1, nx2, ny2 in valid_px_boxes:
+        mdraw.ellipse([nx1, ny1, nx2, ny2], fill=255)
+
+    # Wide Gaussian feathering makes the blur boundary melt smoothly into the photo!
+    feathered_mask = mask.filter(ImageFilter.GaussianBlur(radius=feather_radius))
+    blurred_img = pil_img.filter(ImageFilter.GaussianBlur(radius=blur_radius))
+
+    composited = Image.composite(blurred_img, pil_img, feathered_mask)
+    pil_img.paste(composited, (0, 0))
+
+
 def stamp_brand_logo(pil_img, logo_path, new_logo_box, removed_logo_boxes, forbidden_boxes=None):
     """
     Stamps the HD 866x705 'صدای ترکستان شرقی' logo at ~20% width with crisp UnsharpMask
@@ -630,6 +690,7 @@ def process_single_image_three_langs(img_path, out_dir, prefix, logo_path, gemin
         pil_orig, gemini_key, gemini_model, openrouter_key, article_hint, need_caption=need_caption
     )
     old_logos = vision.get("old_logos") or []
+    modesty_regions = vision.get("modesty_blur_regions") or []
     text_regions = [
         r for r in (vision.get("text_regions") or [])
         if r.get("is_template_graphic_text", True) and isinstance(r.get("box_2d"), list) and len(r["box_2d"]) == 4
@@ -637,6 +698,10 @@ def process_single_image_three_langs(img_path, out_dir, prefix, logo_path, gemin
     new_logo_box = vision.get("new_logo_box")
 
     clean_base = pil_orig.copy()
+    # Apply seamless feathered 30% modesty blur to uncovered women in the photograph FIRST,
+    # so any translated cards/banners and our brand logo drawn afterwards stay 100% razor-sharp!
+    if modesty_regions:
+        apply_feathered_modesty_blur(clean_base, modesty_regions)
     arr_base = np.array(clean_base)
     removed_main_logos = []
     url_slots = []
@@ -764,7 +829,8 @@ def gemini_upload_and_analyze_video(video_path, gemini_key, gemini_model, articl
 All bounding boxes MUST be integer coordinates [ymin, xmin, ymax, xmax] scaled from 0 to 1000.
 
 1. "old_logos": Detect ALL persistent corner channel/TV/website watermark logos in the video frames [ymin, xmin, ymax, xmax].
-2. "has_burned_subtitles": true if the video has burned-in text/subtitles/lower-third news banners written on the video, else false.
+2. "stationary_modesty_blur_boxes": If there is a stationary/seated female presenter or interviewee with uncovered hair (or open chest/neckline) remaining in roughly the same area of the frame, give [ymin, xmin, ymax, xmax] covering her hair+face+neck (and exposed neckline). Leave empty [] if only men or fast-moving crowd.
+3. "has_burned_subtitles": true if the video has burned-in text/subtitles/lower-third news banners written on the video, else false.
 3. "subtitle_box_2d": Give ONE [ymin, xmin, ymax, xmax] box covering the entire bottom burned-in text/banner area across the video so we can paint a clean broadcast bar over all old burned-in text (default [785, 30, 960, 970] if no burned-in text).
 4. "subtitle_bg_hex": Hex color of the existing lower-third text bar (e.g. "#C8102E" if red bar, or "#111827" dark broadcast bar).
 5. "new_logo_corner": "top_left" or "top_right" (pick the corner where old_logos[0] was removed, or cleanest top corner).
@@ -777,6 +843,7 @@ Context hint:
 Return STRICT JSON only:
 {{
   "old_logos": [[20, 25, 135, 175]],
+  "stationary_modesty_blur_boxes": [],
   "has_burned_subtitles": true,
   "subtitle_box_2d": [780, 30, 960, 970],
   "subtitle_bg_hex": "#C8102E",
@@ -926,11 +993,34 @@ def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lan
     ov_x = f"{int(vw * 0.03)}" if corner != "top_right" else f"W-w-{int(vw * 0.03)}"
     ov_y = f"{int(vh * 0.022)}"
 
-    filter_complex = (
-        f"[0:v]{base_chain}[vbase];"
-        f"[1:v]scale={logo_w}:-1[vlogo];"
-        f"[vbase][vlogo]overlay={ov_x}:{ov_y}[vout]"
-    )
+    graph_parts = [f"[0:v]{base_chain}[vcur0]"]
+    cur_label = "vcur0"
+    step_idx = 0
+    for mbox in (meta.get("stationary_modesty_blur_boxes") or [])[:3]:
+        b = mbox.get("box_2d") if isinstance(mbox, dict) else mbox
+        if isinstance(b, list) and len(b) == 4:
+            px = norm_box_to_px(b, vw, vh, pad_px=int(min(vw, vh) * 0.02))
+            if px:
+                bx1, by1, bx2, by2 = px
+                bw = max(16, (bx2 - bx1) // 2 * 2)
+                bh = max(16, (by2 - by1) // 2 * 2)
+                bx1 = max(0, min(vw - bw, bx1))
+                by1 = max(0, min(vh - bh, by1))
+                sigma = max(5, min(22, int(min(bw, bh) * 0.095)))
+                nxt_label = f"vcur{step_idx + 1}"
+                graph_parts.append(
+                    f"[{cur_label}]split[va{step_idx}][vb{step_idx}];"
+                    f"[vb{step_idx}]crop={bw}:{bh}:{bx1}:{by1},gblur=sigma={sigma},format=yuva420p,"
+                    f"geq=lum='p(X,Y)':cb='p(X,Y)':cr='p(X,Y)':"
+                    f"a='255*clip(1-((2*X/W-1)*(2*X/W-1)+(2*Y/H-1)*(2*Y/H-1)),0,1)'[vm{step_idx}];"
+                    f"[va{step_idx}][vm{step_idx}]overlay={bx1}:{by1}[{nxt_label}]"
+                )
+                cur_label = nxt_label
+                step_idx += 1
+
+    graph_parts.append(f"[1:v]scale={logo_w}:-1[vlogo]")
+    graph_parts.append(f"[{cur_label}][vlogo]overlay={ov_x}:{ov_y}[vout]")
+    filter_complex = ";".join(graph_parts)
 
     cmd = [
         "ffmpeg", "-y", "-nostdin", "-loglevel", "error",
@@ -965,14 +1055,15 @@ def html_escape(s):
     )
 
 
-def build_caption_from_generated(lang, gen_obj):
+def build_caption_from_generated(lang, gen_obj, content_type="news"):
     meta = {
-        "fa": ("🇮🇷", "⬇️ متن کامل خبر در پیام بعدی ⬇️"),
-        "ps": ("🇦🇫", "⬇️ بشپړ خبر په لاندې پیغام کې ⬇️"),
-        "ur": ("🇵🇰", "⬇️ مکمل خبر اگلے پیغام میں ⬇️"),
+        "fa": ("🇮🇷", "#مقاله" if content_type == "article" else "#اخبار", "⬇️ متن کامل خبر در پیام بعدی ⬇️"),
+        "ps": ("🇦🇫", "#لیکنه" if content_type == "article" else "#خبرونه", "⬇️ بشپړ خبر په لاندې پیغام کې ⬇️"),
+        "ur": ("🇵🇰", "#مضمون" if content_type == "article" else "#خبریں", "⬇️ مکمل خبر اگلے پیغام میں ⬇️"),
     }[lang]
     full_site, _ = LANG_SITE_URLS.get(lang, LANG_SITE_URLS["fa"])
     title = html_escape(gen_obj.get("title") or "")
+    cat_tag = meta[1]
     body = html_escape(gen_obj.get("body") or "")
     tags = " ".join(
         (html_escape(t) if str(t).startswith("#") else f"#{html_escape(str(t).replace(' ', '_'))}")
@@ -980,8 +1071,8 @@ def build_caption_from_generated(lang, gen_obj):
     )
     site_line = f'🌐 <a href="{full_site}">{full_site}</a>'
     footer = "\n\n".join(x for x in [site_line, tags] if x)
-    full_html = f"{meta[0]} <b>{title}</b>\n\n{body}\n\n{footer}"
-    short_html = f"{meta[0]} <b>{title}</b>\n\n{body[:460]}\n\n{site_line}\n\n{meta[1]}"
+    full_html = f"{meta[0]} <b>{title}</b>\n{cat_tag}\n\n{body}\n\n{footer}"
+    short_html = f"{meta[0]} <b>{title}</b>\n{cat_tag}\n\n{body[:440]}\n\n{site_line}\n\n{meta[2]}"
     return full_html, short_html
 
 
@@ -1133,6 +1224,7 @@ def run_job(job_path):
         if media_type in ("photo", "album"):
             localized_per_lang = {"fa": [], "ps": [], "ur": []}
             gen_captions = None
+            gen_ctype = "news"
 
             for idx, src in enumerate(media_sources[:6]):
                 in_img = os.path.join(tmp_dir, f"in_{idx}.bin")
@@ -1150,6 +1242,7 @@ def run_job(job_path):
                 )
                 if idx == 0 and loc.get("vision", {}).get("generated_captions"):
                     gen_captions = loc["vision"]["generated_captions"]
+                    gen_ctype = "article" if str(loc["vision"].get("content_type", "")).lower() == "article" else "news"
                 for lang in ("fa", "ps", "ur"):
                     if loc.get(lang):
                         localized_per_lang[lang].append(loc[lang])
@@ -1163,7 +1256,7 @@ def run_job(job_path):
                 full_h = d.get("full_html") or ""
                 short_h = d.get("short_caption_html") or ""
                 if need_caption and gen_captions and gen_captions.get(lang):
-                    full_h, short_h = build_caption_from_generated(lang, gen_captions[lang])
+                    full_h, short_h = build_caption_from_generated(lang, gen_captions[lang], gen_ctype)
                 deliver_single_or_album(bot_token, d["chat_id"], eff_kind, files, full_h, short_h)
 
             return {"ok": True, "mode": eff_kind, "cards": len(localized_per_lang["fa"]), "generated_captions": gen_captions}
@@ -1184,7 +1277,7 @@ def run_job(job_path):
                 full_h = d.get("full_html") or ""
                 short_h = d.get("short_caption_html") or ""
                 if need_caption and gen_captions and gen_captions.get(lang):
-                    full_h, short_h = build_caption_from_generated(lang, gen_captions[lang])
+                    full_h, short_h = build_caption_from_generated(lang, gen_captions[lang], "news")
                 deliver_single_or_album(bot_token, d["chat_id"], "video", [out_mp4], full_h, short_h)
                 if os.path.exists(out_mp4):
                     os.remove(out_mp4)
