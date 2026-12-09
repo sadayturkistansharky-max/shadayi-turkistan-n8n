@@ -15,9 +15,11 @@ CREATE TABLE IF NOT EXISTS public.translator_sources (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- ئاساسلىق مەنبەنى ئاپتوماتىك كىرگۈزۈش
-INSERT INTO public.translator_sources (url, name, source_type, is_active)
-VALUES ('https://turkistanpress.com/ar/', 'Turkistan Press (عربي)', 'auto', TRUE)
+-- ئاساسلىق مەنبەلەرنى ئاپتوماتىك كىرگۈزۈش
+INSERT INTO public.translator_sources (url, name, source_type, is_active) VALUES
+    ('https://www.rfa.org/uyghur/', 'RFA Uyghur (ئەركىن ئاسىيا رادىئوسى)', 'auto', TRUE),
+    ('https://www.istiqlalhaber.com/', 'Istiqlal Haber (ئىستىقلال خەۋەرلىرى)', 'auto', TRUE),
+    ('https://turkistanpress.com/ar/', 'Turkistan Press (عربي)', 'auto', TRUE)
 ON CONFLICT (url) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS public.translator_processed_news (
