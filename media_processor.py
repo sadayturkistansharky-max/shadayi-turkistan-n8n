@@ -299,6 +299,7 @@ All bounding boxes MUST be integer coordinates [ymin, xmin, ymax, xmax] scaled f
      * Do NOT include media watermarks or URLs (put those in "old_logos").
      * Do NOT include dense screenshots of external webpages, government bill-tracker tables, printed legal documents, forms, certificates, or book pages embedded as photographic evidence (e.g. an English Congress.gov webpage table with many small fields like Sponsor/Committees/Tracker), nor tiny movie-poster credit blocks or street signs!
    - Set "box_2d": [ymin, xmin, ymax, xmax] covering 100% of the letters inside that banner/card/badge from the TOP of the FIRST line to the BOTTOM of the LAST line.
+   - NO DUPLICATE TRANSLITERATION LINES: If a banner displays the SAME headline twice in two scripts (for example, Uyghur Arabic script on top AND its Latin/ULY transliteration like "Xitay-Ottura Asiya..." right below it inside the same banner), combine BOTH lines into ONE single "box_2d" so both lines are erased cleanly and the translated headline is rendered ONCE (never repeat the same translated sentence twice!).
    - EDITORIAL TRANSLATION QUALITY (HIGHEST PRIORITY):
      * Translate 100% of the lines in each region with BBC/Al-Jazeera broadcast-editor fluency — NEVER produce awkward word-for-word literal calques!
      * "fa" (Persian/Dari): فارسی معیار، روان و فصیح روزنامه‌نگاری («ترکستان شرقی»، «اویغور»، دستور زبان و واژگان کاملاً طبیعی خبری).
@@ -332,6 +333,14 @@ Return STRICT JSON only:
 }}"""
 
     res = _invoke_vision_json(b64, mime_type, prompt, gemini_key, gemini_model, openrouter_key, timeout=85)
+    # Retry once if the model flagged embedded graphic text yet omitted text_regions
+    if res.get("has_embedded_text") and not (res.get("text_regions") or []):
+        try:
+            res2 = _invoke_vision_json(b64, mime_type, prompt, gemini_key, gemini_model, openrouter_key, timeout=85)
+            if res2.get("text_regions"):
+                res = res2
+        except Exception:
+            pass
 
     # If multi-person/crowd photo (>=3 people) or any modesty box looks suspiciously wide like a group box,
     # run dedicated row-by-row precision woman scanner so EVERY woman is individually blurred and ZERO men/crowds get blurred!
@@ -1006,10 +1015,21 @@ def process_single_image_three_langs(img_path, out_dir, prefix, logo_path, gemin
     outputs = {"vision": vision}
     for lang in ("fa", "ps", "ur"):
         canvas = clean_base.copy()
+        rendered_norm_texts = []
         for px, text_rgb, is_badge, reg in prepared_regions:
             tr_txt = (reg.get(lang) or "").strip()
-            if tr_txt:
-                render_text_in_box(canvas, tr_txt, px[0], px[1], px[2], px[3], text_rgb=text_rgb, is_badge=is_badge)
+            if not tr_txt:
+                continue
+            norm_t = re.sub(r"[\s\W_]+", "", tr_txt, flags=re.UNICODE).lower()
+            # Skip rendering if an identical translation (e.g. from a Latin transliteration sub-line) was just rendered right nearby
+            is_dup_line = any(
+                norm_t and norm_t == prev_nt and abs(px[1] - prev_px[3]) < int(h * 0.12)
+                for prev_nt, prev_px in rendered_norm_texts
+            )
+            if is_dup_line:
+                continue
+            rendered_norm_texts.append((norm_t, px))
+            render_text_in_box(canvas, tr_txt, px[0], px[1], px[2], px[3], text_rgb=text_rgb, is_badge=is_badge)
         stamp_website_url_slot(canvas, lang, url_slots, occupied_boxes=forbidden_for_logo)
         out_p = os.path.join(out_dir, f"{prefix}_{lang}.jpg")
         # 4:4:4 full chroma (subsampling=0) + quality=96 keeps cyan/yellow logo & text razor sharp!
@@ -1465,6 +1485,78 @@ def deliver_single_or_album(bot_token, chat_id, media_kind, file_paths, full_htm
 # MAIN JOB RUNNER
 # ==============================================================================
 
+def _visual_signature(img_path):
+    """Computes full-image + 1.91:1 social-crop 24x24 normalized signatures and pixel area to detect duplicate/cropped copies of the same photo."""
+    im = Image.open(img_path).convert("L")
+    w, h = im.size
+    area = w * h
+
+    def _norm_vec(pil_gray):
+        arr = np.asarray(pil_gray.resize((24, 24), Image.Resampling.BILINEAR), dtype=np.float32)
+        std = float(np.std(arr))
+        if std < 4.0:
+            return arr / 255.0
+        return (arr - float(np.mean(arr))) / std
+
+    full_sig = _norm_vec(im)
+    # Also compute a center 1.91:1 (1200x630 og:image) band signature so a social-crop copy matches the uncropped original!
+    target_h = min(h, max(8, int(round(w / 1.905))))
+    cy1 = max(0, (h - target_h) // 2)
+    crop_sig = _norm_vec(im.crop((0, cy1, w, cy1 + target_h)))
+    im.close()
+    return area, w, h, full_sig, crop_sig
+
+
+def deduplicate_downloaded_images(img_paths):
+    """
+    Eliminates duplicate or social-crop copies (e.g. og:image 1200x630 crop + full 16:9 article image,
+    or a before/after duplicate pair), ALWAYS keeping the larger / fuller uncropped image!
+    """
+    if len(img_paths) <= 1:
+        return img_paths
+    entries = []
+    for p in img_paths:
+        try:
+            area, w, h, fsig, csig = _visual_signature(p)
+            entries.append({"path": p, "area": area, "w": w, "h": h, "fsig": fsig, "csig": csig})
+        except Exception:
+            entries.append({"path": p, "area": 0, "w": 0, "h": 0, "fsig": None, "csig": None})
+
+    kept = []
+    for ent in entries:
+        if ent["fsig"] is None:
+            kept.append(ent)
+            continue
+        dup_idx = None
+        for k_i, k_ent in enumerate(kept):
+            if k_ent["fsig"] is None:
+                continue
+            d_full = float(np.mean(np.abs(ent["fsig"] - k_ent["fsig"])))
+            d_crop1 = float(np.mean(np.abs(ent["fsig"] - k_ent["csig"])))
+            d_crop2 = float(np.mean(np.abs(ent["csig"] - k_ent["fsig"])))
+            if min(d_full, d_crop1, d_crop2) < 0.34:
+                dup_idx = k_i
+                break
+        if dup_idx is None:
+            kept.append(ent)
+        else:
+            # Prefer the taller / larger-area uncropped original over a 1200x630 social crop!
+            prev = kept[dup_idx]
+            ent_is_better = (ent["h"] > prev["h"] * 1.04 and ent["w"] >= prev["w"] * 0.92) or (ent["area"] > prev["area"] * 1.08)
+            if ent_is_better:
+                try:
+                    os.remove(prev["path"])
+                except Exception:
+                    pass
+                kept[dup_idx] = ent
+            else:
+                try:
+                    os.remove(ent["path"])
+                except Exception:
+                    pass
+    return [k["path"] for k in kept]
+
+
 def run_job(job_path):
     with open(job_path, "r", encoding="utf-8") as f:
         job = json.load(f)
@@ -1488,9 +1580,16 @@ def run_job(job_path):
             gen_captions = None
             gen_ctype = "news"
 
+            downloaded_imgs = []
             for idx, src in enumerate(media_sources[:6]):
                 in_img = os.path.join(tmp_dir, f"in_{idx}.bin")
                 download_media_to_file(src, bot_token, in_img, referer=referer, max_bytes=18 * 1024 * 1024)
+                downloaded_imgs.append(in_img)
+
+            # Visually deduplicate so og:image crops + article images of the SAME photo NEVER send 2 copies!
+            unique_imgs = deduplicate_downloaded_images(downloaded_imgs)
+
+            for idx, in_img in enumerate(unique_imgs):
                 loc = process_single_image_three_langs(
                     in_img,
                     tmp_dir,
