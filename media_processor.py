@@ -68,6 +68,38 @@ LANG_SITE_URLS = {
     "ur": ("https://sadaye-turkistansharqi.com/ur", "sadaye-turkistansharqi.com/ur"),
 }
 
+COMMENT_BTN_LABELS = {
+    "fa": "💬 ثبت نظر و مشاهده نظرات (0)",
+    "ps": "💬 نظر ورکول او نظرونه کتل (0)",
+    "ur": "💬 تبصرہ کریں اور تبصرے دیکھیں (0)",
+}
+
+ALBUM_COMMENT_BAR_PROMPTS = {
+    "fa": "💬 دیدگاه خود را بنویسید یا نظرات مخاطبان را ببینید 👇",
+    "ps": "💬 خپل نظر ولیکئ یا د نورو لوستونکو نظرونه وګورئ 👇",
+    "ur": "💬 اپنا تبصرہ لکھیں یا دیگر قارئین کے تبصرے دیکھیں 👇",
+}
+
+_CACHED_BOT_USERNAME = ""
+
+
+def resolve_bot_username(bot_token, explicit_username=""):
+    global _CACHED_BOT_USERNAME
+    clean_exp = (explicit_username or "").strip().lstrip("@")
+    if clean_exp:
+        _CACHED_BOT_USERNAME = clean_exp
+        return clean_exp
+    if _CACHED_BOT_USERNAME:
+        return _CACHED_BOT_USERNAME
+    try:
+        resp = tg_send_json(bot_token, "getMe", {})
+        if resp.get("ok") and resp.get("result", {}).get("username"):
+            _CACHED_BOT_USERNAME = resp["result"]["username"].strip()
+            return _CACHED_BOT_USERNAME
+    except Exception:
+        pass
+    return "shadayi_turkistanbot"
+
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -1428,13 +1460,41 @@ def split_html_chunks(text, max_len=3850):
     return chunks
 
 
-def deliver_single_or_album(bot_token, chat_id, media_kind, file_paths, full_html, short_caption_html):
+def attach_public_comment_button(bot_token, chat_id, lang, root_msg_id, btn_msg_id, bot_username=""):
+    if not root_msg_id:
+        return
+    b_user = resolve_bot_username(bot_token, bot_username)
+    label = COMMENT_BTN_LABELS.get(lang, COMMENT_BTN_LABELS["fa"])
+
+    # If the post was a short multi-photo album with no follow-up text message, send a sleek 1-line comment bar reply
+    if not btn_msg_id:
+        bar_resp = tg_send_json(bot_token, "sendMessage", {
+            "chat_id": chat_id,
+            "text": ALBUM_COMMENT_BAR_PROMPTS.get(lang, ALBUM_COMMENT_BAR_PROMPTS["fa"]),
+            "reply_parameters": {"message_id": root_msg_id},
+        })
+        if bar_resp.get("ok") and bar_resp.get("result"):
+            btn_msg_id = bar_resp["result"].get("message_id")
+
+    if btn_msg_id:
+        deep_link = f"https://t.me/{b_user}?start=cmt_{lang}_{root_msg_id}_{btn_msg_id}"
+        tg_send_json(bot_token, "editMessageReplyMarkup", {
+            "chat_id": chat_id,
+            "message_id": btn_msg_id,
+            "reply_markup": {
+                "inline_keyboard": [[{"text": label, "url": deep_link}]]
+            },
+        })
+
+
+def deliver_single_or_album(bot_token, chat_id, media_kind, file_paths, full_html, short_caption_html, lang="fa", bot_username=""):
     plain_len = len(re.sub(r"<[^>]+>", "", full_html))
     fits = plain_len <= 950 and len(full_html) <= 1015
     caption = full_html if fits else short_caption_html[:1000]
 
+    is_album = (media_kind == "album" and len(file_paths) >= 2)
     msg_id = None
-    if media_kind == "album" and len(file_paths) >= 2:
+    if is_album:
         media_arr = []
         files_list = []
         for idx, fp in enumerate(file_paths[:10]):
@@ -1466,6 +1526,9 @@ def deliver_single_or_album(bot_token, chat_id, media_kind, file_paths, full_htm
         if resp.get("ok") and resp.get("result"):
             msg_id = resp["result"].get("message_id")
 
+    root_msg_id = msg_id
+    btn_msg_id = None if is_album else msg_id
+
     if not msg_id or not fits:
         reply_id = msg_id
         for chunk in split_html_chunks(full_html):
@@ -1478,7 +1541,16 @@ def deliver_single_or_album(bot_token, chat_id, media_kind, file_paths, full_htm
             })
             if m.get("ok") and m.get("result"):
                 reply_id = m["result"]["message_id"]
-    return bool(msg_id)
+                if not root_msg_id:
+                    root_msg_id = reply_id
+                btn_msg_id = reply_id
+
+    try:
+        attach_public_comment_button(bot_token, chat_id, lang, root_msg_id, btn_msg_id, bot_username=bot_username)
+    except Exception:
+        pass
+
+    return bool(root_msg_id)
 
 
 # ==============================================================================
@@ -1625,7 +1697,7 @@ def run_job(job_path):
                 short_h = d.get("short_caption_html") or ""
                 if need_caption and gen_captions and gen_captions.get(lang):
                     full_h, short_h = build_caption_from_generated(lang, gen_captions[lang], gen_ctype)
-                deliver_single_or_album(bot_token, d["chat_id"], eff_kind, files, full_h, short_h)
+                deliver_single_or_album(bot_token, d["chat_id"], eff_kind, files, full_h, short_h, lang=lang, bot_username=job.get("bot_username", ""))
 
             return {"ok": True, "mode": eff_kind, "cards": len(localized_per_lang["fa"]), "generated_captions": gen_captions}
 
@@ -1646,7 +1718,7 @@ def run_job(job_path):
                 short_h = d.get("short_caption_html") or ""
                 if need_caption and gen_captions and gen_captions.get(lang):
                     full_h, short_h = build_caption_from_generated(lang, gen_captions[lang], "news")
-                deliver_single_or_album(bot_token, d["chat_id"], "video", [out_mp4], full_h, short_h)
+                deliver_single_or_album(bot_token, d["chat_id"], "video", [out_mp4], full_h, short_h, lang=lang, bot_username=job.get("bot_username", ""))
                 if os.path.exists(out_mp4):
                     os.remove(out_mp4)
 
