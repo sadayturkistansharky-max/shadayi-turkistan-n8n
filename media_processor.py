@@ -256,12 +256,18 @@ def _invoke_vision_json(b64, mime_type, prompt, gemini_key, gemini_model, openro
     """
     errors = []
 
-    # 1. Primary steady model on Google AI Studio: gemini-4-hydrogen
+    # 1. Primary steady model on Google AI Studio: gemini-4-hydrogen (retry once on brief 503 spike; full 85s timeout so long runs finish on Google!)
     if gemini_key:
-        try:
-            return _call_single_gemini_vision("gemini-4-hydrogen", b64, mime_type, prompt, gemini_key, timeout=38)
-        except Exception as e:
-            errors.append(f"gemini(gemini-4-hydrogen): {e}")
+        for attempt in range(2):
+            try:
+                return _call_single_gemini_vision("gemini-4-hydrogen", b64, mime_type, prompt, gemini_key, timeout=timeout)
+            except Exception as e:
+                err_s = str(e)
+                if attempt == 0 and "503" in err_s:
+                    time.sleep(2.5)
+                    continue
+                errors.append(f"gemini(gemini-4-hydrogen): {e}")
+                break
 
     # 2. Immediate steady failover to OpenRouter: google/gemini-4-hydrogen
     if openrouter_key:
