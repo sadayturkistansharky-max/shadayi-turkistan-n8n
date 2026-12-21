@@ -31,6 +31,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import wave
 
 # Acquire single-worker lock BEFORE importing NumPy/PIL/Cairo/Pango so queued processes never double RAM!
 _EARLY_LOCK_HANDLE = None
@@ -119,7 +120,104 @@ def http_request(url, method="GET", headers=None, data=None, timeout=75):
         return resp.status, dict(resp.headers), resp.read()
 
 
-def download_media_to_file(source, bot_token, dest_path, referer="", max_bytes=38 * 1024 * 1024):
+SOCIAL_VIDEO_HOST_RE = re.compile(
+    r"^https?://(?:www\.|m\.|web\.)?(?:facebook\.com|fb\.watch|fb\.gg|youtube\.com|youtu\.be|instagram\.com|tiktok\.com|twitter\.com|x\.com)/",
+    re.I,
+)
+
+EDGE_TTS_MALE_VOICES = {
+    "fa": ("fa-IR-FaridNeural", "+6%"),
+    "ps": ("ps-AF-GulNawazNeural", "+5%"),
+    "ur": ("ur-PK-AsadNeural", "+6%"),
+}
+
+
+def is_social_video_url(source):
+    return bool(source and SOCIAL_VIDEO_HOST_RE.match(str(source).strip()))
+
+
+def _ytdlp_client_profiles(url):
+    profiles = [[]]
+    if re.search(r"youtube\.com|youtu\.be", url, re.I):
+        profiles = [
+            ["--extractor-args", "youtube:player_client=android_vr,tv,ios,mweb"],
+            [],
+            ["--extractor-args", "youtube:player_client=ios,mweb"],
+        ]
+    return profiles
+
+
+def probe_social_video_info(url):
+    last_err = None
+    for extra_args in _ytdlp_client_profiles(url):
+        cmd = [
+            "yt-dlp", "--no-playlist", "--no-warnings",
+            "--js-runtimes", "node",
+            *extra_args,
+            "--dump-single-json",
+            url,
+        ]
+        try:
+            raw = subprocess.check_output(cmd, stderr=subprocess.STDOUT, text=True, timeout=55)
+            lines = [ln for ln in raw.splitlines() if ln.strip().startswith("{")]
+            info = json.loads(lines[-1] if lines else raw)
+            return {
+                "duration": float(info.get("duration") or 0.0),
+                "title": str(info.get("title") or "").strip(),
+                "description": str(info.get("description") or "").strip(),
+            }
+        except Exception as e:
+            last_err = e
+    if last_err:
+        sys.stderr.write(f"[yt-dlp probe warning] {last_err}\n")
+    return {"duration": 0.0, "title": "", "description": ""}
+
+
+def download_social_video_ytdlp(url, dest_path):
+    base_no_ext = os.path.splitext(dest_path)[0]
+    out_tmpl = base_no_ext + ".%(ext)s"
+    fmt = "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best"
+    last_err = None
+    for extra_args in _ytdlp_client_profiles(url):
+        for cand_ext in (".mp4", ".mkv", ".webm", ".part"):
+            p = base_no_ext + cand_ext
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+        cmd = [
+            "yt-dlp", "--no-playlist", "--no-warnings",
+            "--js-runtimes", "node",
+            *extra_args,
+            "-f", fmt,
+            "--merge-output-format", "mp4",
+            "--max-filesize", "95M",
+            "-o", out_tmpl,
+            url,
+        ]
+        try:
+            subprocess.check_output(cmd, stderr=subprocess.STDOUT, text=True, timeout=240)
+            produced = base_no_ext + ".mp4"
+            if not os.path.exists(produced):
+                for fn in os.listdir(os.path.dirname(dest_path)):
+                    if fn.startswith(os.path.basename(base_no_ext) + "."):
+                        produced = os.path.join(os.path.dirname(dest_path), fn)
+                        break
+            if os.path.exists(produced) and os.path.getsize(produced) > 1024:
+                if os.path.abspath(produced) != os.path.abspath(dest_path):
+                    shutil.move(produced, dest_path)
+                return dest_path
+        except subprocess.CalledProcessError as cpe:
+            last_err = RuntimeError(f"yt-dlp failed: {(cpe.output or '')[-400:]}")
+        except Exception as e:
+            last_err = e
+    raise last_err or RuntimeError(f"yt-dlp could not download video: {url}")
+
+
+def download_media_to_file(source, bot_token, dest_path, referer="", max_bytes=48 * 1024 * 1024):
+    if is_social_video_url(source):
+        return download_social_video_ytdlp(source, dest_path)
     if source.startswith("tgfile:"):
         file_id = source.split(":", 1)[1]
         _, _, raw = http_request(
@@ -1106,7 +1204,7 @@ def process_single_image_three_langs(img_path, out_dir, prefix, logo_path, gemin
 # MULTIMODAL VIDEO ANALYSIS & FFMPEG 3-LANGUAGE VIDEO RE-BRANDING
 # ==============================================================================
 
-def gemini_upload_and_analyze_video(video_path, gemini_key, gemini_model, article_hint="", need_caption=False):
+def gemini_upload_and_analyze_video(video_path, gemini_key, gemini_model, article_hint="", need_caption=False, video_duration=0.0):
     if not gemini_key:
         raise RuntimeError("GEMINI_API_KEY required for multimodal video localization")
 
@@ -1172,31 +1270,38 @@ def gemini_upload_and_analyze_video(video_path, gemini_key, gemini_model, articl
     "ur": {"title": "اردو میں ویڈیو کی سرخی", "body": "اردو میں ویڈیو خبر کی مکمل تفصیل", "hashtags": ["#مشرقی_ترکستان"]}
   }"""
 
-        prompt = f"""Watch this news video carefully from start to finish for automated video localization and brand logo replacement.
+        prompt = f"""Watch and listen to this news video carefully from start to finish ({video_duration:.1f} seconds) for automated video re-branding, red-banner text translation, and male news-anchor voiceover dubbing into Persian/Dari (fa), Pashto (ps), and Urdu (ur).
 All bounding boxes MUST be integer coordinates [ymin, xmin, ymax, xmax] scaled from 0 to 1000.
 
-1. "old_logos": Detect ALL persistent corner channel/TV/website watermark logos in the video frames [ymin, xmin, ymax, xmax].
-2. "stationary_modesty_blur_boxes": If there is a stationary/seated female presenter or interviewee with uncovered hair (or open chest/neckline) remaining in roughly the same area of the frame, give [ymin, xmin, ymax, xmax] covering her hair+face+neck (and exposed neckline). Leave empty [] if only men or fast-moving crowd.
-3. "has_burned_subtitles": true if the video has burned-in text/subtitles/lower-third news banners written on the video, else false.
-3. "subtitle_box_2d": Give ONE [ymin, xmin, ymax, xmax] box covering the entire bottom burned-in text/banner area across the video so we can paint a clean broadcast bar over all old burned-in text (default [785, 30, 960, 970] if no burned-in text).
-4. "subtitle_bg_hex": Hex color of the existing lower-third text bar (e.g. "#C8102E" if red bar, or "#111827" dark broadcast bar).
-5. "new_logo_corner": "top_left" or "top_right" (pick the corner where old_logos[0] was removed, or cleanest top corner).
-6. "segments": Read and translate ALL written/burned-in text (and spoken narration if text is brief) across the entire video timeline into Persian/Dari (fa), Pashto (ps), and Urdu (ur) with exact start_sec and end_sec timestamps!
-{"7. Also generate complete post titles, bodies, and hashtags in 'generated_captions'." if need_caption else ""}
+1. "old_logos": Detect ALL persistent corner channel/TV/agency watermark logos and their text labels in the video frames (for example "ISTIQLAL عربي" emblem + text at top-left, or any corner watermark). Enclose the ENTIRE logo emblem + its text together in [ymin, xmin, ymax, xmax].
+2. "stationary_modesty_blur_boxes": If there is a stationary/seated female presenter or interviewee with uncovered hair (or open chest/neckline) remaining in roughly the same area of the frame, give [ymin, xmin, ymax, xmax] covering ONLY her hair+face+neck (and exposed neckline). Leave empty [] if only men or fast-moving crowd.
+3. "has_burned_subtitles": true if the video has a colored/red bottom text block (such as Istiqlal Arabi videos where the lower ~30-45% of the video is a solid red background with multi-line white Arabic headline text!), lower-third news banners, or burned-in subtitles written on the video; else false.
+4. "subtitle_box_2d": Give ONE [ymin, xmin, ymax, xmax] box covering 100% of the bottom red/colored text panel or burned-in subtitle area from its top border all the way to its bottom/side edges (if it spans full width to the bottom like Istiqlal red-panel Reels, set xmin=0, xmax=1000, ymax=1000!).
+5. "subtitle_bg_hex": Exact hex background color of that red/colored text panel (e.g. "#BC0B10" for deep red panel, or "#111827" dark broadcast bar).
+6. "visual_segments": Read and translate ALL written text displayed inside that red panel / lower-third banner across the video timeline into eloquent, natural broadcast Persian/Dari (fa), Pashto (ps), and Urdu (ur) with exact start_sec and end_sec timestamps! (If one static headline stays on the red panel for the entire video, give one segment from 0.0 to {max(3.0, video_duration):.1f}).
+7. "has_spoken_speech": Listen carefully to the audio track! Set true ONLY if a human voice is speaking meaningful narration, commentary, news reporting, or dialogue (especially Arabic spoken narration/videos, or Uyghur/Turkish/Chinese/English speech). Set false if the audio is ONLY background music, nasheed/humming without speech, ambient crowd/factory noise, or silence!
+8. "speech_segments":
+   - If "has_spoken_speech" is true: transcribe and translate 100% of EVERYTHING spoken in the video from start to finish into lively, fluent, natural spoken TV news-anchor sentences in Persian/Dari (fa), Pashto (ps), and Urdu (ur) with exact start_sec and end_sec timestamps so a male news anchor can voice-dub the entire video smoothly in sync!
+   - Use authoritative journalistic terminology (ترکستان شرقی / ختیځ ترکستان / مشرقی ترکستان; اویغور).
+   - If "has_spoken_speech" is false: set "speech_segments": [].
+{"9. Set 'content_type' to 'news' (or 'article' if commentary) and generate complete journalistic post titles, bodies, and hashtags in 'generated_captions'." if need_caption else ""}
 
 Context hint:
-{article_hint[:1000]}
+{article_hint[:1200]}
 
 Return STRICT JSON only:
 {{
-  "old_logos": [[20, 25, 135, 175]],
+  "old_logos": [[15, 20, 165, 145]],
   "stationary_modesty_blur_boxes": [],
   "has_burned_subtitles": true,
-  "subtitle_box_2d": [780, 30, 960, 970],
-  "subtitle_bg_hex": "#C8102E",
-  "new_logo_corner": "top_left",
-  "segments": [
-    {{"start_sec": 0.0, "end_sec": 4.5, "fa": "...", "ps": "...", "ur": "..."}}
+  "subtitle_box_2d": [585, 0, 1000, 1000],
+  "subtitle_bg_hex": "#BC0B10",
+  "visual_segments": [
+    {{"start_sec": 0.0, "end_sec": {max(4.0, video_duration):.1f}, "fa": "...", "ps": "...", "ur": "..."}}
+  ],
+  "has_spoken_speech": true,
+  "speech_segments": [
+    {{"start_sec": 0.3, "end_sec": 5.5, "fa": "...", "ps": "...", "ur": "..."}}
   ]{caption_schema}
 }}"""
 
@@ -1207,30 +1312,35 @@ Return STRICT JSON only:
         ))
         last_err = None
         for model in model_pool:
-            try:
-                gen_payload = json.dumps({
-                    "contents": [{
-                        "role": "user",
-                        "parts": [
-                            {"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}},
-                            {"text": prompt},
-                        ],
-                    }],
-                    "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
-                }).encode("utf-8")
+            for attempt in range(2 if model == "gemini-4-hydrogen" else 1):
+                try:
+                    gen_payload = json.dumps({
+                        "contents": [{
+                            "role": "user",
+                            "parts": [
+                                {"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}},
+                                {"text": prompt},
+                            ],
+                        }],
+                        "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+                    }).encode("utf-8")
 
-                _, _, gen_raw = http_request(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(model)}:generateContent?key={urllib.parse.quote(gemini_key)}",
-                    method="POST",
-                    headers={"Content-Type": "application/json"},
-                    data=gen_payload,
-                    timeout=140,
-                )
-                gen_obj = json.loads(gen_raw.decode("utf-8"))
-                txt = "".join(p.get("text", "") for p in gen_obj["candidates"][0]["content"]["parts"])
-                return clean_json_response(txt)
-            except Exception as e:
-                last_err = e
+                    _, _, gen_raw = http_request(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(model)}:generateContent?key={urllib.parse.quote(gemini_key)}",
+                        method="POST",
+                        headers={"Content-Type": "application/json"},
+                        data=gen_payload,
+                        timeout=150,
+                    )
+                    gen_obj = json.loads(gen_raw.decode("utf-8"))
+                    txt = "".join(p.get("text", "") for p in gen_obj["candidates"][0]["content"]["parts"])
+                    return clean_json_response(txt)
+                except Exception as e:
+                    last_err = e
+                    if attempt == 0 and "503" in str(e):
+                        time.sleep(2.5)
+                        continue
+                    break
         raise last_err or RuntimeError("All Gemini video models failed")
     finally:
         if file_name:
@@ -1244,17 +1354,254 @@ Return STRICT JSON only:
                 pass
 
 
-def probe_video_dimensions(video_path):
+def probe_local_video_info(video_path):
     cmd = [
         "ffprobe", "-v", "error",
-        "-select_streams", "v:0",
-        "-show_entries", "stream=width,height",
+        "-show_entries", "format=duration",
+        "-show_entries", "stream=width,height,codec_type",
         "-of", "json",
         video_path,
     ]
     info = json.loads(subprocess.check_output(cmd, text=True))
-    st = info["streams"][0]
-    return int(st["width"]), int(st["height"])
+    vw, vh = 720, 1280
+    has_audio = False
+    for st in info.get("streams") or []:
+        ctype = st.get("codec_type")
+        if ctype == "video" and st.get("width") and st.get("height"):
+            vw, vh = int(st["width"]), int(st["height"])
+        elif ctype == "audio":
+            has_audio = True
+    dur = float((info.get("format") or {}).get("duration") or 0.0)
+    return vw, vh, dur, has_audio
+
+
+def probe_audio_duration(audio_path):
+    cmd = [
+        "ffprobe", "-v", "error",
+        "-show_entries", "format=duration",
+        "-of", "json",
+        audio_path,
+    ]
+    info = json.loads(subprocess.check_output(cmd, text=True))
+    return float((info.get("format") or {}).get("duration") or 0.0)
+
+
+def refine_video_banner_box(video_path, vw, vh, dur_sec, sub_box_norm, fallback_hex="#BC0B10"):
+    """
+    Samples an actual video frame to snap edge-to-edge bottom red/colored headline panels
+    (like Istiqlal Arabi Reels) to their EXACT pixel top border and exact RGB color so 100%
+    of old Arabic text is cleanly covered with zero seam!
+    """
+    px = norm_box_to_px(sub_box_norm, vw, vh, pad_px=4) or (0, int(vh * 0.72), vw, vh)
+    sx1, sy1, sx2, sy2 = px
+    if sx1 <= int(vw * 0.07) and sx2 >= int(vw * 0.93):
+        sx1, sx2 = 0, vw
+    if sy2 >= int(vh * 0.91):
+        sy2 = vh
+
+    hex_col = (fallback_hex or "#BC0B10").lstrip("#")
+    if not re.fullmatch(r"[0-9a-fA-F]{6}", hex_col):
+        hex_col = "BC0B10"
+
+    try:
+        sample_t = max(0.2, min(1.5, dur_sec * 0.25)) if dur_sec > 0 else 0.5
+        raw_png = subprocess.check_output([
+            "ffmpeg", "-v", "error",
+            "-ss", f"{sample_t:.2f}",
+            "-i", video_path,
+            "-frames:v", "1",
+            "-f", "image2pipe",
+            "-vcodec", "png",
+            "-",
+        ], timeout=20)
+        frame = Image.open(io.BytesIO(raw_png)).convert("RGB")
+        if frame.size != (vw, vh):
+            frame = frame.resize((vw, vh), Image.Resampling.BILINEAR)
+        arr = np.asarray(frame, dtype=np.float32)
+        frame.close()
+
+        # Estimate dominant non-white background color inside [sx1:sx2, sy1:sy2]
+        roi = arr[max(0, sy1):min(vh, sy2), max(0, sx1):min(vw, sx2), :3]
+        if roi.size > 0:
+            lum = 0.299 * roi[:, :, 0] + 0.587 * roi[:, :, 1] + 0.114 * roi[:, :, 2]
+            non_txt = roi[lum <= np.percentile(lum, 62)]
+            if len(non_txt) > 30:
+                sat = non_txt[(np.max(non_txt, axis=1) - np.min(non_txt, axis=1)) > 55]
+                bg = np.median(sat if len(sat) > 0.25 * len(non_txt) else non_txt, axis=0)
+                hex_col = "{:02X}{:02X}{:02X}".format(
+                    int(np.clip(round(bg[0]), 0, 255)),
+                    int(np.clip(round(bg[1]), 0, 255)),
+                    int(np.clip(round(bg[2]), 0, 255)),
+                )
+                # If solid colored full-width bottom block (like Istiqlal red panel), snap sy1 to exact top edge of block!
+                if sx1 == 0 and sx2 == vw and (np.max(bg) - np.min(bg)) > 55:
+                    scan_top = max(int(vh * 0.35), sy1 - int(vh * 0.10))
+                    scan_bot = min(vh - 20, sy1 + int(vh * 0.08))
+                    for y in range(scan_top, scan_bot):
+                        row = arr[y, int(vw * 0.12):int(vw * 0.78), :3]
+                        d = np.linalg.norm(row - bg[None, :], axis=1)
+                        if np.mean(d < 46.0) >= 0.72:
+                            sy1 = max(0, y - 1)
+                            break
+    except Exception:
+        pass
+
+    return (sx1, sy1, sx2, sy2), hex_col
+
+
+def _clean_tts_text(txt):
+    t = re.sub(r"https?://\S+", "", str(txt or ""))
+    t = re.sub(r"#\S+", "", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t
+
+
+def synthesize_male_anchor_tts(text, lang, out_audio_path, gemini_key=""):
+    """
+    Synthesizes lively, fluent MALE news-anchor speech in Persian (fa), Pashto (ps), or Urdu (ur):
+      1. Primary: Microsoft Edge Neural Male Broadcast Voices (fa-IR-FaridNeural, ps-AF-GulNawazNeural, ur-PK-AsadNeural)
+      2. Fallback: Google Gemini Neural TTS Male Voice ('Orus')
+    """
+    clean_txt = _clean_tts_text(text)
+    if len(clean_txt) < 2:
+        return False
+
+    voice_id, rate_str = EDGE_TTS_MALE_VOICES.get(lang, EDGE_TTS_MALE_VOICES["fa"])
+    try:
+        import asyncio
+        import edge_tts
+
+        async def _run_edge():
+            comm = edge_tts.Communicate(clean_txt, voice=voice_id, rate=rate_str)
+            await comm.save(out_audio_path)
+
+        asyncio.run(_run_edge())
+        if os.path.exists(out_audio_path) and os.path.getsize(out_audio_path) > 256:
+            return True
+    except Exception as edge_err:
+        sys.stderr.write(f"[edge-tts fallback ({lang})] {edge_err}\n")
+
+    if gemini_key:
+        for tm in ("gemini-2.5-flash-preview-tts", "gemini-3.8-flash-tts"):
+            try:
+                payload = json.dumps({
+                    "contents": [{"parts": [{"text": clean_txt}]}],
+                    "generationConfig": {
+                        "responseModalities": ["AUDIO"],
+                        "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Orus"}}},
+                    },
+                }).encode("utf-8")
+                _, _, raw = http_request(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{tm}:generateContent?key={urllib.parse.quote(gemini_key)}",
+                    method="POST",
+                    headers={"Content-Type": "application/json"},
+                    data=payload,
+                    timeout=45,
+                )
+                resp = json.loads(raw.decode("utf-8"))
+                b64_pcm = resp["candidates"][0]["content"]["parts"][0]["inlineData"]["data"]
+                pcm_bytes = base64.b64decode(b64_pcm)
+                with wave.open(out_audio_path, "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(24000)
+                    wf.writeframes(pcm_bytes)
+                if os.path.exists(out_audio_path) and os.path.getsize(out_audio_path) > 256:
+                    return True
+            except Exception as gem_err:
+                sys.stderr.write(f"[gemini-tts error ({tm})] {gem_err}\n")
+
+    return False
+
+
+def build_dubbed_audio_wav(speech_segments, lang, total_dur_sec, gemini_key, tmp_dir):
+    """
+    Builds a sample-accurate 24kHz 16-bit mono WAV track of the lively male news anchor narrating
+    every spoken segment in sync with the video timeline (<5MB RAM, zero overlapping segments!).
+    """
+    if not speech_segments:
+        return None
+
+    sr = 24000
+    base_samples = max(sr, int(round((max(1.0, total_dur_sec) + 0.5) * sr)))
+    master_pcm = bytearray(base_samples * 2)
+    cursor_sec = 0.0
+    placed_any = False
+
+    valid_segs = [s for s in speech_segments if _clean_tts_text(s.get(lang, ""))]
+    for idx, seg in enumerate(valid_segs):
+        txt = seg.get(lang, "")
+        seg_raw = os.path.join(tmp_dir, f"tts_{lang}_{idx}.mp3")
+        seg_wav = os.path.join(tmp_dir, f"tts_{lang}_{idx}.wav")
+        try:
+            if not synthesize_male_anchor_tts(txt, lang, seg_raw, gemini_key=gemini_key):
+                continue
+            raw_dur = probe_audio_duration(seg_raw)
+            if raw_dur <= 0.05:
+                continue
+
+            cur_start = max(0.0, float(seg.get("start_sec", 0.0)), cursor_sec)
+            if idx + 1 < len(valid_segs):
+                next_st = max(cur_start + 0.8, float(valid_segs[idx + 1].get("start_sec", total_dur_sec)))
+                slot_dur = max(0.8, next_st - cur_start - 0.06)
+            else:
+                slot_dur = max(1.0, max(total_dur_sec, cur_start + 1.0) - cur_start + 0.6)
+
+            af_args = []
+            if raw_dur > slot_dur * 1.04:
+                tempo = min(1.32, raw_dur / slot_dur)
+                af_args = ["-af", f"atempo={tempo:.3f}"]
+
+            subprocess.check_call([
+                "ffmpeg", "-y", "-nostdin", "-loglevel", "error",
+                "-i", seg_raw,
+                *af_args,
+                "-ar", str(sr),
+                "-ac", "1",
+                "-c:a", "pcm_s16le",
+                seg_wav,
+            ], timeout=45)
+
+            with wave.open(seg_wav, "rb") as rf:
+                n_frames = rf.getnframes()
+                pcm = rf.readframes(n_frames)
+
+            start_byte = int(round(cur_start * sr)) * 2
+            end_byte = start_byte + len(pcm)
+            max_allowed_bytes = int(round((max(1.0, total_dur_sec) + 1.5) * sr)) * 2
+            if start_byte >= max_allowed_bytes:
+                break
+            if end_byte > max_allowed_bytes:
+                pcm = pcm[: max_allowed_bytes - start_byte]
+                end_byte = start_byte + len(pcm)
+            if end_byte > len(master_pcm):
+                master_pcm.extend(b"\x00" * (end_byte - len(master_pcm)))
+
+            master_pcm[start_byte:end_byte] = pcm
+            cursor_sec = cur_start + (len(pcm) / 2.0 / float(sr)) + 0.06
+            placed_any = True
+        except Exception as e:
+            sys.stderr.write(f"[dub segment {idx} ({lang}) skipped] {e}\n")
+        finally:
+            for p in (seg_raw, seg_wav):
+                if os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except Exception:
+                        pass
+
+    if not placed_any:
+        return None
+
+    out_wav = os.path.join(tmp_dir, f"dub_master_{lang}.wav")
+    with wave.open(out_wav, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(master_pcm)
+    del master_pcm
+    gc.collect()
+    return out_wav
 
 
 def fmt_ass_time(sec):
@@ -1265,13 +1612,45 @@ def fmt_ass_time(sec):
     return f"{h}:{m:02d}:{s:05.2f}"
 
 
-def write_ass_subtitle_file(ass_path, segments, lang, vw, vh, sub_box_px):
-    _, sy1, _, sy2 = sub_box_px
+def _wrap_rtl_lines(text, max_chars=34):
+    words = str(text or "").replace("\n", " ").split()
+    if not words:
+        return ""
+    lines, cur = [], ""
+    for w in words:
+        cand = f"{cur} {w}".strip() if cur else w
+        if len(cand) <= max_chars or not cur:
+            cur = cand
+        else:
+            lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    return "\\N".join(lines)
+
+
+def write_ass_subtitle_file(ass_path, segments, lang, vw, vh, sub_box_px, is_tall_panel=False):
+    sx1, sy1, sx2, sy2 = sub_box_px
+    box_w = max(80, sx2 - sx1)
     box_h = max(40, sy2 - sy1)
-    margin_v = max(16, vh - sy2 + int(box_h * 0.18))
-    margin_lr = max(24, int(vw * 0.07))
-    font_size = max(20, min(52, int(round(vw * 0.038))))
-    site_font = max(14, min(28, int(round(vw * 0.022))))
+    site_font = max(15, min(28, int(round(vw * 0.025))))
+    site_band = site_font + 18
+    margin_lr = max(24, int(vw * 0.065))
+
+    if is_tall_panel:
+        # Tall solid red headline panel (like Istiqlal Arabi Reels): center bold multi-line text dead-center in the red block!
+        font_size = max(26, min(58, int(round(min(box_w * 0.056, (box_h - site_band) * 0.145)))))
+        alignment = 5
+        margin_v = 10
+        max_chars = max(22, min(38, int(round((box_w - 2 * margin_lr) / max(10.0, font_size * 0.56)))))
+    else:
+        font_size = max(21, min(48, int(round(vw * 0.040))))
+        alignment = 2
+        margin_v = max(site_band + 8, vh - sy2 + int(box_h * 0.16))
+        max_chars = 42
+
+    center_x = (sx1 + sx2) // 2
+    center_y = sy1 + max(24, (box_h - site_band) // 2)
     _, short_site = LANG_SITE_URLS.get(lang, LANG_SITE_URLS["fa"])
 
     header = f"""[Script Info]
@@ -1283,7 +1662,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Noto Sans Arabic,{font_size},&H00FFFFFF,&H000000FF,&H00141414,&H64000000,-1,0,0,0,100,100,0,0,1,2,1,2,{margin_lr},{margin_lr},{margin_v},1
+Style: Default,Noto Sans Arabic,{font_size},&H00FFFFFF,&H000000FF,&H00121212,&H64000000,-1,0,0,0,100,100,0,0,1,1.6,1.2,{alignment},{margin_lr},{margin_lr},{margin_v},1
 Style: SiteTag,Noto Sans,{site_font},&H0015CCFA,&H000000FF,&H00101828,&H960A1636,-1,0,0,0,100,100,0,0,3,6,0,2,20,20,6,1
 
 [Events]
@@ -1291,52 +1670,72 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 1,0:00:00.00,9:59:59.00,SiteTag,,0,0,0,,{short_site}
 """
     lines = [header]
+    pos_tag = f"{{\\an5\\pos({center_x},{center_y})}}" if is_tall_panel else ""
     for seg in segments:
-        txt = (seg.get(lang) or "").strip().replace("\n", "\\N")
-        if not txt:
+        raw_txt = (seg.get(lang) or "").strip()
+        if not raw_txt:
             continue
+        txt = _wrap_rtl_lines(raw_txt, max_chars=max_chars)
         st = fmt_ass_time(seg.get("start_sec", 0))
         en = fmt_ass_time(max(float(seg.get("start_sec", 0)) + 0.5, float(seg.get("end_sec", 3))))
-        lines.append(f"Dialogue: 0,{st},{en},Default,,0,0,0,,{txt}")
+        lines.append(f"Dialogue: 0,{st},{en},Default,,0,0,0,,{pos_tag}{txt}")
 
     with open(ass_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
 
 
-def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lang, vw, vh, tmp_dir):
+def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lang, vw, vh, dur_sec, has_audio, gemini_key, tmp_dir):
     filters = []
 
+    has_burned = bool(meta.get("has_burned_subtitles"))
+    raw_sub_box = meta.get("subtitle_box_2d") or [785, 0, 1000, 1000]
+    if has_burned:
+        sub_px, hex_col = refine_video_banner_box(
+            video_path, vw, vh, dur_sec, raw_sub_box, fallback_hex=(meta.get("subtitle_bg_hex") or "#BC0B10")
+        )
+    else:
+        sub_px = (0, int(vh * 0.78), vw, int(vh * 0.96))
+        hex_col = "111827"
+
+    sx1, sy1, sx2, sy2 = sub_px
+    is_tall_panel = has_burned and ((sy2 - sy1) >= int(vh * 0.21))
+
+    # Cleanly erase ALL old logos (clamped strictly inside frame and above any bottom red panel!)
+    logo_pad = max(8, int(round(min(vw, vh) * 0.015)))
+    max_delogo_y = (sy1 - 2) if (has_burned and sy1 > int(vh * 0.42)) else (vh - 4)
     for box in (meta.get("old_logos") or []):
         b = box.get("box_2d") if isinstance(box, dict) else box
         if isinstance(b, list) and len(b) == 4:
-            px = norm_box_to_px(b, vw, vh, pad_px=6)
+            px = norm_box_to_px(b, vw, vh, pad_px=logo_pad)
             if px:
                 x1, y1, x2, y2 = px
-                x1 = max(2, min(vw - 12, x1))
-                y1 = max(2, min(vh - 12, y1))
-                dw = max(8, min(vw - x1 - 2, x2 - x1))
-                dh = max(8, min(vh - y1 - 2, y2 - y1))
-                filters.append(f"delogo=x={x1}:y={y1}:w={dw}:h={dh}")
+                x1 = max(2, min(vw - 14, x1))
+                y1 = max(2, min(max_delogo_y - 12, y1))
+                x2 = min(vw - 2, x2)
+                y2 = min(max_delogo_y, y2)
+                dw = x2 - x1
+                dh = y2 - y1
+                if dw >= 8 and dh >= 8:
+                    filters.append(f"delogo=x={x1}:y={y1}:w={dw}:h={dh}")
 
-    sub_box = meta.get("subtitle_box_2d") or [785, 30, 960, 970]
-    sub_px = norm_box_to_px(sub_box, vw, vh, pad_px=6) or (0, int(vh * 0.78), vw, int(vh * 0.96))
-    if meta.get("has_burned_subtitles"):
-        hex_col = (meta.get("subtitle_bg_hex") or "#C8102E").lstrip("#")
-        if not re.fullmatch(r"[0-9a-fA-F]{6}", hex_col):
-            hex_col = "C8102E"
-        sx1, sy1, sx2, sy2 = sub_px
-        filters.append(f"drawbox=x={sx1}:y={sy1}:w={sx2 - sx1}:h={sy2 - sy1}:color=0x{hex_col}@0.96:t=fill")
+    if has_burned:
+        alpha_str = "1.0" if is_tall_panel else "0.96"
+        filters.append(f"drawbox=x={sx1}:y={sy1}:w={sx2 - sx1}:h={sy2 - sy1}:color=0x{hex_col}@{alpha_str}:t=fill")
+
+    vis_segments = meta.get("visual_segments") or meta.get("segments") or []
+    speech_segments = (meta.get("speech_segments") or []) if meta.get("has_spoken_speech") else []
+    subs_to_draw = vis_segments if vis_segments else speech_segments
 
     ass_path = os.path.join(tmp_dir, f"subs_{lang}.ass")
-    write_ass_subtitle_file(ass_path, meta.get("segments") or [], lang, vw, vh, sub_px)
+    write_ass_subtitle_file(ass_path, subs_to_draw, lang, vw, vh, sub_px, is_tall_panel=is_tall_panel)
     escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
     filters.append(f"ass='{escaped_ass}'")
 
     base_chain = ",".join(filters) if filters else "null"
-    logo_w = max(76, min(180, int(round(vw * 0.128))))
-    # ALWAYS place brand logo at FIXED TOP-LEFT corner on videos as well!
-    ov_x = f"{max(12, int(vw * 0.024))}"
-    ov_y = f"{max(10, int(vh * 0.020))}"
+    logo_w = max(76, min(176, int(round(vw * 0.135))))
+    # Place Shadayi Turkistan brand logo cleanly at TOP-RIGHT on ALL videos per user requirement!
+    ov_x = f"W-w-{max(14, int(vw * 0.028))}"
+    ov_y = f"{max(12, int(vh * 0.022))}"
 
     graph_parts = [f"[0:v]{base_chain}[vcur0]"]
     cur_label = "vcur0"
@@ -1351,7 +1750,7 @@ def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lan
                 bh = max(16, (by2 - by1) // 2 * 2)
                 bx1 = max(0, min(vw - bw, bx1))
                 by1 = max(0, min(vh - bh, by1))
-                sigma = max(5, min(22, int(min(bw, bh) * 0.095)))
+                sigma = max(5, min(22, int(min(bw, bh) * 0.16)))
                 nxt_label = f"vcur{step_idx + 1}"
                 graph_parts.append(
                     f"[{cur_label}]split[va{step_idx}][vb{step_idx}];"
@@ -1364,26 +1763,65 @@ def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lan
                 step_idx += 1
 
     graph_parts.append(f"[1:v]scale={logo_w}:-1[vlogo]")
-    graph_parts.append(f"[{cur_label}][vlogo]overlay={ov_x}:{ov_y}[vout]")
-    filter_complex = ";".join(graph_parts)
+    if dur_sec > 600 and vw > 640:
+        graph_parts.append(f"[{cur_label}][vlogo]overlay={ov_x}:{ov_y},scale=640:-2[vout]")
+    else:
+        graph_parts.append(f"[{cur_label}][vlogo]overlay={ov_x}:{ov_y}[vout]")
 
+    # Synthesize male news-anchor voiceover dubbing if the video contains spoken narration/dialogue!
+    dub_wav = None
+    if meta.get("has_spoken_speech") and speech_segments:
+        dub_wav = build_dubbed_audio_wav(speech_segments, lang, dur_sec, gemini_key, tmp_dir)
+
+    extra_inputs = []
+    audio_map_args = []
+    if dub_wav and os.path.exists(dub_wav):
+        extra_inputs = ["-i", dub_wav]
+        if has_audio:
+            graph_parts.append(
+                "[0:a]aformat=sample_fmts=fltp:sample_rates=24000:channel_layouts=mono,volume=0.12[abg];"
+                "[2:a]aformat=sample_fmts=fltp:sample_rates=24000:channel_layouts=mono,volume=1.25[adub];"
+                "[abg][adub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]"
+            )
+            audio_map_args = ["-map", "[aout]", "-c:a", "aac", "-b:a", "96k" if dur_sec > 240 else "128k"]
+        else:
+            audio_map_args = ["-map", "2:a", "-c:a", "aac", "-b:a", "128k", "-shortest"]
+    else:
+        audio_map_args = ["-map", "0:a?", "-c:a", "copy"]
+
+    # Adaptive video bitrate so even approved >10-minute videos stay under Telegram's 50MB Bot API upload limit!
+    if dur_sec > 600:
+        rate_args = ["-crf", "29", "-maxrate", "520k", "-bufsize", "1040k"]
+    elif dur_sec > 240:
+        rate_args = ["-crf", "26", "-maxrate", "950k", "-bufsize", "1900k"]
+    else:
+        rate_args = ["-crf", "24"]
+
+    filter_complex = ";".join(graph_parts)
     cmd = [
         "ffmpeg", "-y", "-nostdin", "-loglevel", "error",
         "-threads", "1",
         "-i", video_path,
         "-i", logo_path,
+        *extra_inputs,
         "-filter_complex", filter_complex,
         "-map", "[vout]",
-        "-map", "0:a?",
+        *audio_map_args,
         "-c:v", "libx264",
         "-preset", "ultrafast",
-        "-crf", "24",
+        *rate_args,
         "-pix_fmt", "yuv420p",
-        "-c:a", "copy",
         "-movflags", "+faststart",
         out_mp4,
     ]
-    subprocess.check_call(cmd)
+    try:
+        subprocess.check_call(cmd)
+    finally:
+        if dub_wav and os.path.exists(dub_wav):
+            try:
+                os.remove(dub_wav)
+            except Exception:
+                pass
 
 
 # ==============================================================================
@@ -1733,27 +2171,72 @@ def run_job(job_path):
             return {"ok": True, "mode": eff_kind, "cards": len(localized_per_lang["fa"]), "generated_captions": gen_captions}
 
         elif media_type == "video":
+            src0 = media_sources[0]
+            long_approved = bool(job.get("long_video_approved", False))
+            max_auto_sec = float(job.get("max_auto_video_sec", 600.0))
+
+            # 10-minute approval gate BEFORE downloading large social videos!
+            social_info = {"duration": 0.0, "title": "", "description": ""}
+            if is_social_video_url(src0):
+                social_info = probe_social_video_info(src0)
+                if social_info["duration"] > max_auto_sec and not long_approved:
+                    return {
+                        "ok": False,
+                        "needs_duration_approval": True,
+                        "duration_sec": round(social_info["duration"], 1),
+                        "detected_title": social_info["title"],
+                    }
+                if social_info["title"] and not article_hint:
+                    article_hint = f"{social_info['title']}\n{social_info['description']}".strip()
+
             in_vid = os.path.join(tmp_dir, "input_vid.mp4")
-            download_media_to_file(media_sources[0], bot_token, in_vid, referer=referer, max_bytes=35 * 1024 * 1024)
-            vw, vh = probe_video_dimensions(in_vid)
+            download_media_to_file(src0, bot_token, in_vid, referer=referer, max_bytes=48 * 1024 * 1024)
+            vw, vh, dur_sec, has_audio = probe_local_video_info(in_vid)
+
+            # 10-minute approval gate on actual probed file duration as well!
+            if dur_sec > max_auto_sec and not long_approved:
+                return {
+                    "ok": False,
+                    "needs_duration_approval": True,
+                    "duration_sec": round(dur_sec, 1),
+                    "detected_title": social_info.get("title", ""),
+                }
+
             meta = gemini_upload_and_analyze_video(
-                in_vid, gemini_key, gemini_model, article_hint=article_hint, need_caption=need_caption
+                in_vid,
+                gemini_key,
+                gemini_model,
+                article_hint=article_hint,
+                need_caption=need_caption,
+                video_duration=dur_sec,
             )
             gen_captions = meta.get("generated_captions")
+            gen_ctype = "article" if str(meta.get("content_type", "")).lower() == "article" else "news"
 
             for d in deliveries:
                 lang = d["lang"]
                 out_mp4 = os.path.join(tmp_dir, f"out_{lang}.mp4")
-                render_localized_video_single_lang(in_vid, out_mp4, logo_path, meta, lang, vw, vh, tmp_dir)
+                render_localized_video_single_lang(
+                    in_vid, out_mp4, logo_path, meta, lang, vw, vh, dur_sec, has_audio, gemini_key, tmp_dir
+                )
                 full_h = d.get("full_html") or ""
                 short_h = d.get("short_caption_html") or ""
                 if need_caption and gen_captions and gen_captions.get(lang):
-                    full_h, short_h = build_caption_from_generated(lang, gen_captions[lang], "news")
+                    full_h, short_h = build_caption_from_generated(lang, gen_captions[lang], gen_ctype)
                 deliver_single_or_album(bot_token, d["chat_id"], "video", [out_mp4], full_h, short_h, lang=lang, bot_username=job.get("bot_username", ""))
                 if os.path.exists(out_mp4):
                     os.remove(out_mp4)
+                gc.collect()
 
-            return {"ok": True, "mode": "video", "segments": len(meta.get("segments") or []), "generated_captions": gen_captions}
+            return {
+                "ok": True,
+                "mode": "video",
+                "duration_sec": round(dur_sec, 1),
+                "dubbed_voice": bool(meta.get("has_spoken_speech")),
+                "visual_segments": len(meta.get("visual_segments") or []),
+                "speech_segments": len(meta.get("speech_segments") or []),
+                "generated_captions": gen_captions,
+            }
 
         else:
             raise RuntimeError(f"Unsupported media_type: {media_type}")

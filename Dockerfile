@@ -4,6 +4,7 @@ USER root
 
 RUN apk add --no-cache \
     python3 \
+    py3-pip \
     py3-pillow \
     py3-numpy \
     py3-cairo \
@@ -11,7 +12,8 @@ RUN apk add --no-cache \
     pango \
     ffmpeg \
     font-noto-arabic \
-    font-noto
+    font-noto && \
+    pip3 install --no-cache-dir --break-system-packages --upgrade yt-dlp edge-tts
 
 COPY --chown=node:node assets /home/node/assets
 COPY --chown=node:node media_processor.py /home/node/media_processor.py
