@@ -178,8 +178,8 @@ def clean_json_response(raw_text):
 # ==============================================================================
 
 PRIMARY_GEMINI_MODELS = [
-    "gemini-3-flash-preview",
     "gemini-4-hydrogen",
+    "gemini-3-flash-preview",
     "gemini-3.8-flash",
     "gemini-3.7-flash",
     "gemini-3.5-flash",
@@ -188,77 +188,102 @@ PRIMARY_GEMINI_MODELS = [
 ]
 
 PRIMARY_OPENROUTER_VISION_MODELS = [
-    "nvidia/nemotron-3.5-super-vl:free",
-    "google/gemma-4-31b-it:free",
+    "google/gemini-4-hydrogen",
+    "~google/gemini-hydrogen-latest",
     "google/gemini-3.8-flash",
     "google/gemini-omni-1.2-flash",
-    "openrouter/free",
+    "google/gemma-4-31b-it:free",
+    "nvidia/nemotron-3.5-super-vl:free",
 ]
 
 
-def _invoke_vision_json(b64, mime_type, prompt, gemini_key, gemini_model, openrouter_key, timeout=85):
-    errors = []
-    if gemini_key:
-        # Always prioritize high-accuracy full Flash/Pro models over flash-lite!
-        pool = list(dict.fromkeys(
-            PRIMARY_GEMINI_MODELS[:5]
-            + ([gemini_model] if gemini_model else [])
-            + PRIMARY_GEMINI_MODELS[5:]
-        ))
-        for model in pool:
-            try:
-                payload = json.dumps({
-                    "contents": [{
-                        "role": "user",
-                        "parts": [
-                            {"inlineData": {"mimeType": mime_type, "data": b64}},
-                            {"text": prompt},
-                        ],
-                    }],
-                    "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
-                }).encode("utf-8")
-                _, _, raw = http_request(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(model)}:generateContent?key={urllib.parse.quote(gemini_key)}",
-                    method="POST",
-                    headers={"Content-Type": "application/json"},
-                    data=payload,
-                    timeout=timeout,
-                )
-                resp = json.loads(raw.decode("utf-8"))
-                txt = "".join(p.get("text", "") for p in resp["candidates"][0]["content"]["parts"])
-                return clean_json_response(txt)
-            except Exception as e:
-                errors.append(f"gemini({model}): {e}")
+def _call_single_gemini_vision(model, b64, mime_type, prompt, gemini_key, timeout=45):
+    payload = json.dumps({
+        "contents": [{
+            "role": "user",
+            "parts": [
+                {"inlineData": {"mimeType": mime_type, "data": b64}},
+                {"text": prompt},
+            ],
+        }],
+        "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+    }).encode("utf-8")
+    _, _, raw = http_request(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(model)}:generateContent?key={urllib.parse.quote(gemini_key)}",
+        method="POST",
+        headers={"Content-Type": "application/json"},
+        data=payload,
+        timeout=timeout,
+    )
+    resp = json.loads(raw.decode("utf-8"))
+    txt = "".join(p.get("text", "") for p in resp["candidates"][0]["content"]["parts"])
+    return clean_json_response(txt)
 
+
+def _call_single_openrouter_vision(model, b64, mime_type, prompt, openrouter_key, timeout=85):
+    payload = json.dumps({
+        "model": model,
+        "temperature": 0.1,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}},
+                {"type": "text", "text": prompt},
+            ],
+        }],
+    }).encode("utf-8")
+    _, _, raw = http_request(
+        "https://openrouter.ai/api/v1/chat/completions",
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {openrouter_key}",
+        },
+        data=payload,
+        timeout=timeout,
+    )
+    resp = json.loads(raw.decode("utf-8"))
+    txt = resp["choices"][0]["message"]["content"]
+    return clean_json_response(txt)
+
+
+def _invoke_vision_json(b64, mime_type, prompt, gemini_key, gemini_model, openrouter_key, timeout=85):
+    """
+    Steady gemini-4-hydrogen routing:
+      1. Google AI Studio -> gemini-4-hydrogen
+      2. If Google AI Studio is rate-limited/overloaded -> OpenRouter -> google/gemini-4-hydrogen
+      3. Emergency backup chain only if both gemini-4-hydrogen endpoints fail simultaneously.
+    """
+    errors = []
+
+    # 1. Primary steady model on Google AI Studio: gemini-4-hydrogen
+    if gemini_key:
+        try:
+            return _call_single_gemini_vision("gemini-4-hydrogen", b64, mime_type, prompt, gemini_key, timeout=38)
+        except Exception as e:
+            errors.append(f"gemini(gemini-4-hydrogen): {e}")
+
+    # 2. Immediate steady failover to OpenRouter: google/gemini-4-hydrogen
     if openrouter_key:
-        for model in PRIMARY_OPENROUTER_VISION_MODELS:
+        try:
+            return _call_single_openrouter_vision("google/gemini-4-hydrogen", b64, mime_type, prompt, openrouter_key, timeout=timeout)
+        except Exception as e:
+            errors.append(f"openrouter(google/gemini-4-hydrogen): {e}")
+
+    # 3. Emergency safety backups (only if both gemini-4-hydrogen endpoints are down)
+    if openrouter_key:
+        for model in PRIMARY_OPENROUTER_VISION_MODELS[1:]:
             try:
-                payload = json.dumps({
-                    "model": model,
-                    "temperature": 0.1,
-                    "messages": [{
-                        "role": "user",
-                        "content": [
-                            {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}},
-                            {"type": "text", "text": prompt},
-                        ],
-                    }],
-                }).encode("utf-8")
-                _, _, raw = http_request(
-                    "https://openrouter.ai/api/v1/chat/completions",
-                    method="POST",
-                    headers={
-                        "Content-Type": "application/json",
-                        "Authorization": f"Bearer {openrouter_key}",
-                    },
-                    data=payload,
-                    timeout=timeout,
-                )
-                resp = json.loads(raw.decode("utf-8"))
-                txt = resp["choices"][0]["message"]["content"]
-                return clean_json_response(txt)
+                return _call_single_openrouter_vision(model, b64, mime_type, prompt, openrouter_key, timeout=timeout)
             except Exception as e:
                 errors.append(f"openrouter({model}): {e}")
+
+    if gemini_key:
+        for model in PRIMARY_GEMINI_MODELS[1:]:
+            try:
+                return _call_single_gemini_vision(model, b64, mime_type, prompt, gemini_key, timeout=timeout)
+            except Exception as e:
+                errors.append(f"gemini({model}): {e}")
 
     raise RuntimeError("Vision analysis failed: " + " | ".join(errors))
 
