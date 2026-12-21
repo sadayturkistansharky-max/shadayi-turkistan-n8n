@@ -153,27 +153,65 @@ def _extract_yt_id(url):
     return m.group(1) if m else ""
 
 
-def _fallback_public_yt_download(vid_id, dest_path):
-    """
-    Fallback public MP4 resolver across public Invidious/Piped mirrors & Cobalt public API
-    in case a cloud datacenter IP hits a YouTube player rate-limit/bot wall.
-    """
+def _discover_invidious_api_hosts():
+    hosts = ["https://yt.chocolatemoo53.com"]
+    try:
+        _, _, raw = http_request("https://api.invidious.io/instances.json?sort_by=health", timeout=10)
+        inst = json.loads(raw.decode("utf-8", errors="ignore"))
+        for _, meta in inst:
+            if isinstance(meta, dict) and meta.get("type") == "https" and meta.get("api") and meta.get("uri"):
+                u = str(meta["uri"]).rstrip("/")
+                if u not in hosts:
+                    hosts.append(u)
+    except Exception:
+        pass
+    for extra in (
+        "https://invidious.perennialte.ch",
+        "https://invidious.privacydev.net",
+        "https://yt.artemislena.eu",
+        "https://iv.ggtyler.dev",
+    ):
+        if extra not in hosts:
+            hosts.append(extra)
+    return hosts[:6]
+
+
+def _probe_public_yt_info(vid_id):
     if not vid_id:
         return None
-    yt_url = f"https://www.youtube.com/watch?v={vid_id}"
-
-    # 1. Public Invidious instances returning direct progressive MP4 formatStreams (itag 18/22)
-    inv_hosts = [
-        "https://invidious.perennialte.ch",
-        "https://invidious.jing.rocks",
-        "https://yt.artemislena.eu",
-        "https://invidious.privacydev.net",
-        "https://iv.ggtyler.dev",
-    ]
-    for host in inv_hosts:
+    for host in _discover_invidious_api_hosts():
         try:
             _, _, raw = http_request(f"{host}/api/v1/videos/{vid_id}?local=true", timeout=14)
             info = json.loads(raw.decode("utf-8", errors="ignore"))
+            if info.get("lengthSeconds") or info.get("title"):
+                return {
+                    "duration": float(info.get("lengthSeconds") or 0.0),
+                    "title": str(info.get("title") or "").strip(),
+                    "description": str(info.get("description") or "").strip(),
+                    "host": host,
+                    "raw_info": info,
+                }
+        except Exception:
+            pass
+    return None
+
+
+def _fallback_public_yt_download(vid_id, dest_path):
+    """
+    Public Invidious API video+audio stream resolver & FFmpeg MP4 muxer (`?local=true` proxies
+    googlevideo streams through the Invidious host so cloud datacenter IPs never get 403!).
+    """
+    if not vid_id:
+        return None
+
+    for host in _discover_invidious_api_hosts():
+        tmp_v = dest_path + ".vpart.mp4"
+        tmp_a = dest_path + ".apart.m4a"
+        try:
+            _, _, raw = http_request(f"{host}/api/v1/videos/{vid_id}?local=true", timeout=15)
+            info = json.loads(raw.decode("utf-8", errors="ignore"))
+
+            # A. Progressive MP4 stream if available
             fstreams = info.get("formatStreams") or []
             mp4s = [s for s in fstreams if "mp4" in str(s.get("type", "")).lower() and s.get("url")]
             if mp4s:
@@ -181,17 +219,75 @@ def _fallback_public_yt_download(vid_id, dest_path):
                 if stream_url.startswith("/"):
                     stream_url = host + stream_url
                 req = urllib.request.Request(stream_url, headers={"User-Agent": USER_AGENT})
-                with urllib.request.urlopen(req, timeout=90) as r, open(dest_path, "wb") as out_f:
+                with urllib.request.urlopen(req, timeout=120) as r, open(dest_path, "wb") as out_f:
                     shutil.copyfileobj(r, out_f)
                 if os.path.exists(dest_path) and os.path.getsize(dest_path) > 4096:
                     return dest_path
-        except Exception:
-            pass
+
+            # B. Adaptive H.264 720p/480p/360p MP4 video + M4A audio muxed cleanly via FFmpeg copy
+            afs = info.get("adaptiveFormats") or []
+            if afs:
+                pref_v_itags = ("136", "135", "134", "133", "160", "398", "787", "396")
+                v_cand = None
+                for it in pref_v_itags:
+                    v_cand = next((x for x in afs if str(x.get("itag")) == it and x.get("url")), None)
+                    if v_cand:
+                        break
+                if not v_cand:
+                    v_cand = next((x for x in afs if "video/mp4" in str(x.get("type", "")).lower() and x.get("url")), None)
+
+                pref_a_itags = ("140", "139", "251", "250", "249")
+                a_cand = None
+                for it in pref_a_itags:
+                    a_cand = next((x for x in afs if str(x.get("itag")) == it and x.get("url")), None)
+                    if a_cand:
+                        break
+                if not a_cand:
+                    a_cand = next((x for x in afs if "audio/" in str(x.get("type", "")).lower() and x.get("url")), None)
+
+                if v_cand:
+                    v_url = v_cand["url"] if not str(v_cand["url"]).startswith("/") else (host + v_cand["url"])
+                    with urllib.request.urlopen(urllib.request.Request(v_url, headers={"User-Agent": USER_AGENT}), timeout=120) as rv, open(tmp_v, "wb") as fv:
+                        shutil.copyfileobj(rv, fv)
+                    if a_cand:
+                        a_url = a_cand["url"] if not str(a_cand["url"]).startswith("/") else (host + a_cand["url"])
+                        with urllib.request.urlopen(urllib.request.Request(a_url, headers={"User-Agent": USER_AGENT}), timeout=120) as ra, open(tmp_a, "wb") as fa:
+                            shutil.copyfileobj(ra, fa)
+                        subprocess.check_call([
+                            "ffmpeg", "-y", "-nostdin", "-loglevel", "error",
+                            "-i", tmp_v, "-i", tmp_a,
+                            "-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart",
+                            dest_path,
+                        ], timeout=90)
+                    else:
+                        shutil.move(tmp_v, dest_path)
+
+                    if os.path.exists(dest_path) and os.path.getsize(dest_path) > 4096:
+                        return dest_path
+        except Exception as fb_err:
+            sys.stderr.write(f"[public-yt-mirror ({host}) warning] {fb_err}\n")
+        finally:
+            for p in (tmp_v, tmp_a):
+                if os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except Exception:
+                        pass
 
     return None
 
 
 def probe_social_video_info(url):
+    yt_id = _extract_yt_id(url)
+    if yt_id:
+        pub_info = _probe_public_yt_info(yt_id)
+        if pub_info:
+            return {
+                "duration": pub_info["duration"],
+                "title": pub_info["title"],
+                "description": pub_info["description"],
+            }
+
     last_err = None
     for extra_args in _ytdlp_client_profiles(url):
         cmd = [
@@ -218,6 +314,13 @@ def probe_social_video_info(url):
 
 
 def download_social_video_ytdlp(url, dest_path):
+    # For YouTube URLs on cloud datacenter IPs, try fast public Invidious adaptive MP4+M4A mirror FIRST (avoids YouTube datacenter IP bot challenges!)
+    yt_id = _extract_yt_id(url)
+    if yt_id:
+        fb_first = _fallback_public_yt_download(yt_id, dest_path)
+        if fb_first:
+            return fb_first
+
     base_no_ext = os.path.splitext(dest_path)[0]
     out_tmpl = base_no_ext + ".%(ext)s"
     fmt = "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best"
@@ -256,12 +359,6 @@ def download_social_video_ytdlp(url, dest_path):
             last_err = RuntimeError(f"yt-dlp failed: {(cpe.output or '')[-450:]}")
         except Exception as e:
             last_err = e
-
-    yt_id = _extract_yt_id(url)
-    if yt_id:
-        fb_res = _fallback_public_yt_download(yt_id, dest_path)
-        if fb_res:
-            return fb_res
 
     raise last_err or RuntimeError(f"yt-dlp could not download video: {url}")
 
