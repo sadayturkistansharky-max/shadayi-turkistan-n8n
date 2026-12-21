@@ -1486,12 +1486,18 @@ All bounding boxes MUST be integer coordinates [ymin, xmin, ymax, xmax] scaled f
 4. "subtitle_box_2d": Give ONE [ymin, xmin, ymax, xmax] box covering 100% of the bottom red/colored text panel or burned-in subtitle area from its top border all the way to its bottom/side edges (if it spans full width to the bottom like Istiqlal red-panel Reels, set xmin=0, xmax=1000, ymax=1000!).
 5. "subtitle_bg_hex": Exact hex background color of that red/colored text panel (e.g. "#BC0B10" for deep red panel, or "#111827" dark broadcast bar).
 6. "visual_segments": Read and translate ALL written text displayed inside that red panel / lower-third banner across the video timeline into eloquent, natural broadcast Persian/Dari (fa), Pashto (ps), and Urdu (ur) with exact start_sec and end_sec timestamps! (If one static headline stays on the red panel for the entire video, give one segment from 0.0 to {max(3.0, video_duration):.1f}).
-7. "has_spoken_speech": Listen carefully to the audio track! Set true ONLY if a human voice is speaking meaningful narration, commentary, news reporting, or dialogue (especially Arabic spoken narration/videos, or Uyghur/Turkish/Chinese/English speech). Set false if the audio is ONLY background music, nasheed/humming without speech, ambient crowd/factory noise, or silence!
-8. "speech_segments":
-   - If "has_spoken_speech" is true: transcribe and translate 100% of EVERYTHING spoken in the video from start to finish into lively, fluent, natural spoken TV news-anchor sentences in Persian/Dari (fa), Pashto (ps), and Urdu (ur) with exact start_sec and end_sec timestamps so a male news anchor can voice-dub the entire video smoothly in sync!
+7. "is_music_or_red_panel_clip": Set true if:
+   - The video is a red/colored bottom headline panel clip (where the main message is written text on a solid red/colored bottom block with background melody/nasheed/chant/music/ambient sound), OR
+   - The audio is primarily melody, nasheed, song, instrumental music, chanting, emotional background tune (ئاھاڭ), crowd/factory ambient sound, or short background exclamation without a presenter/narrator delivering a spoken news report.
+   Otherwise set false.
+8. "has_spoken_speech": Listen very carefully to the audio track!
+   - CRITICAL RULE: If "is_music_or_red_panel_clip" is true (i.e. videos with background melody/nasheed/tune OR red-background written-text videos!), you MUST set "has_spoken_speech": false and "speech_segments": [] — NEVER voice-dub those videos; keep their original audio intact and only translate the written text!
+   - Set "has_spoken_speech": true ONLY when there is an actual human narrator, presenter, reporter, or interviewee speaking real journalistic narration or spoken dialogue that needs voice translation!
+9. "speech_segments":
+   - If "has_spoken_speech" is true (and "is_music_or_red_panel_clip" is false): transcribe and translate 100% of EVERYTHING spoken in the video from start to finish into lively, fluent, natural spoken TV news-anchor sentences in Persian/Dari (fa), Pashto (ps), and Urdu (ur) with exact start_sec and end_sec timestamps so a male news anchor can voice-dub the entire video smoothly in sync!
    - Use authoritative journalistic terminology (ترکستان شرقی / ختیځ ترکستان / مشرقی ترکستان; اویغور).
    - If "has_spoken_speech" is false: set "speech_segments": [].
-{"9. Set 'content_type' to 'news' (or 'article' if commentary) and generate complete journalistic post titles, bodies, and hashtags in 'generated_captions'." if need_caption else ""}
+{"10. Set 'content_type' to 'news' (or 'article' if commentary) and generate complete journalistic post titles, bodies, and hashtags in 'generated_captions'." if need_caption else ""}
 
 Context hint:
 {article_hint[:1200]}
@@ -1506,6 +1512,7 @@ Return STRICT JSON only:
   "visual_segments": [
     {{"start_sec": 0.0, "end_sec": {max(4.0, video_duration):.1f}, "fa": "...", "ps": "...", "ur": "..."}}
   ],
+  "is_music_or_red_panel_clip": false,
   "has_spoken_speech": true,
   "speech_segments": [
     {{"start_sec": 0.3, "end_sec": 5.5, "fa": "...", "ps": "...", "ur": "..."}}
@@ -1930,7 +1937,11 @@ def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lan
         filters.append(f"drawbox=x={sx1}:y={sy1}:w={sx2 - sx1}:h={sy2 - sy1}:color=0x{hex_col}@{alpha_str}:t=fill")
 
     vis_segments = meta.get("visual_segments") or meta.get("segments") or []
-    speech_segments = (meta.get("speech_segments") or []) if meta.get("has_spoken_speech") else []
+    # STRICT USER RULE: Never voice-read/dub videos that have a red bottom text panel (`is_tall_panel`) or background melody/nasheed (`is_music_or_red_panel_clip`)!
+    # Keep their original melody/audio untouched and only translate the written text!
+    is_red_or_music = is_tall_panel or bool(meta.get("is_music_or_red_panel_clip"))
+    should_voice_dub = bool(meta.get("has_spoken_speech")) and (not is_red_or_music)
+    speech_segments = (meta.get("speech_segments") or []) if should_voice_dub else []
     subs_to_draw = vis_segments if vis_segments else speech_segments
 
     ass_path = os.path.join(tmp_dir, f"subs_{lang}.ass")
@@ -1975,9 +1986,9 @@ def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lan
     else:
         graph_parts.append(f"[{cur_label}][vlogo]overlay={ov_x}:{ov_y}[vout]")
 
-    # Synthesize male news-anchor voiceover dubbing if the video contains spoken narration/dialogue!
+    # Synthesize male news-anchor voiceover dubbing ONLY for spoken-narration videos (never for melody/nasheed or red-panel text clips)!
     dub_wav = None
-    if meta.get("has_spoken_speech") and speech_segments:
+    if should_voice_dub and speech_segments:
         dub_wav = build_dubbed_audio_wav(speech_segments, lang, dur_sec, gemini_key, tmp_dir)
 
     extra_inputs = []
@@ -2439,7 +2450,7 @@ def run_job(job_path):
                 "ok": True,
                 "mode": "video",
                 "duration_sec": round(dur_sec, 1),
-                "dubbed_voice": bool(meta.get("has_spoken_speech")),
+                "dubbed_voice": bool(meta.get("has_spoken_speech")) and (not bool(meta.get("is_music_or_red_panel_clip"))),
                 "visual_segments": len(meta.get("visual_segments") or []),
                 "speech_segments": len(meta.get("speech_segments") or []),
                 "generated_captions": gen_captions,
