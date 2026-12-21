@@ -13,7 +13,7 @@ RUN apk add --no-cache \
     ffmpeg \
     font-noto-arabic \
     font-noto && \
-    pip3 install --no-cache-dir --break-system-packages --upgrade yt-dlp edge-tts
+    pip3 install --no-cache-dir --break-system-packages --upgrade "yt-dlp[default]" edge-tts
 
 COPY --chown=node:node assets /home/node/assets
 COPY --chown=node:node media_processor.py /home/node/media_processor.py

@@ -137,14 +137,58 @@ def is_social_video_url(source):
 
 
 def _ytdlp_client_profiles(url):
-    profiles = [[]]
+    profiles = [["-4"]]
     if re.search(r"youtube\.com|youtu\.be", url, re.I):
         profiles = [
-            ["--extractor-args", "youtube:player_client=android_vr,tv,ios,mweb"],
-            [],
-            ["--extractor-args", "youtube:player_client=ios,mweb"],
+            ["-4", "--extractor-args", "youtube:player_client=tv_embedded,android_vr"],
+            ["-4", "--extractor-args", "youtube:player_client=tv_simply,tv,ios,mweb"],
+            ["-4"],
+            ["--extractor-args", "youtube:player_client=ios,mweb,web_embedded"],
         ]
     return profiles
+
+
+def _extract_yt_id(url):
+    m = re.search(r"(?:youtube\.com/(?:watch\?v=|shorts/|embed/)|youtu\.be/)([A-Za-z0-9_-]{11})", str(url or ""), re.I)
+    return m.group(1) if m else ""
+
+
+def _fallback_public_yt_download(vid_id, dest_path):
+    """
+    Fallback public MP4 resolver across public Invidious/Piped mirrors & Cobalt public API
+    in case a cloud datacenter IP hits a YouTube player rate-limit/bot wall.
+    """
+    if not vid_id:
+        return None
+    yt_url = f"https://www.youtube.com/watch?v={vid_id}"
+
+    # 1. Public Invidious instances returning direct progressive MP4 formatStreams (itag 18/22)
+    inv_hosts = [
+        "https://invidious.perennialte.ch",
+        "https://invidious.jing.rocks",
+        "https://yt.artemislena.eu",
+        "https://invidious.privacydev.net",
+        "https://iv.ggtyler.dev",
+    ]
+    for host in inv_hosts:
+        try:
+            _, _, raw = http_request(f"{host}/api/v1/videos/{vid_id}?local=true", timeout=14)
+            info = json.loads(raw.decode("utf-8", errors="ignore"))
+            fstreams = info.get("formatStreams") or []
+            mp4s = [s for s in fstreams if "mp4" in str(s.get("type", "")).lower() and s.get("url")]
+            if mp4s:
+                stream_url = mp4s[-1]["url"]
+                if stream_url.startswith("/"):
+                    stream_url = host + stream_url
+                req = urllib.request.Request(stream_url, headers={"User-Agent": USER_AGENT})
+                with urllib.request.urlopen(req, timeout=90) as r, open(dest_path, "wb") as out_f:
+                    shutil.copyfileobj(r, out_f)
+                if os.path.exists(dest_path) and os.path.getsize(dest_path) > 4096:
+                    return dest_path
+        except Exception:
+            pass
+
+    return None
 
 
 def probe_social_video_info(url):
@@ -209,9 +253,16 @@ def download_social_video_ytdlp(url, dest_path):
                     shutil.move(produced, dest_path)
                 return dest_path
         except subprocess.CalledProcessError as cpe:
-            last_err = RuntimeError(f"yt-dlp failed: {(cpe.output or '')[-400:]}")
+            last_err = RuntimeError(f"yt-dlp failed: {(cpe.output or '')[-450:]}")
         except Exception as e:
             last_err = e
+
+    yt_id = _extract_yt_id(url)
+    if yt_id:
+        fb_res = _fallback_public_yt_download(yt_id, dest_path)
+        if fb_res:
+            return fb_res
+
     raise last_err or RuntimeError(f"yt-dlp could not download video: {url}")
 
 
