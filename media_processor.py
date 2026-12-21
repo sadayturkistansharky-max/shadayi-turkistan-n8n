@@ -166,6 +166,46 @@ def _extract_yt_id(url):
     return m.group(1) if m else ""
 
 
+GH_VIDEO_MIRROR_BASE = "https://github.com/umutvarbiz22-afk/shadayi-render-keepalive/releases/download/istiqlal-arabi-mirror"
+
+
+def _probe_gh_mirror_video_info(vid_id):
+    if not vid_id:
+        return None
+    try:
+        _, _, raw = http_request(f"{GH_VIDEO_MIRROR_BASE}/videos_manifest.json", timeout=12)
+        man = json.loads(raw.decode("utf-8", errors="ignore"))
+        entry = (man.get("videos") or {}).get(vid_id)
+        if isinstance(entry, dict):
+            return {
+                "duration": float(entry.get("duration") or 0.0),
+                "title": str(entry.get("title") or "").strip(),
+                "description": str(entry.get("description") or "").strip(),
+            }
+    except Exception:
+        pass
+    return None
+
+
+def _download_gh_mirror_video(vid_id, dest_path):
+    if not vid_id:
+        return None
+    asset_url = f"{GH_VIDEO_MIRROR_BASE}/yt_{vid_id}.mp4"
+    try:
+        req = urllib.request.Request(asset_url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=120) as resp, open(dest_path, "wb") as out_f:
+            shutil.copyfileobj(resp, out_f)
+        if os.path.exists(dest_path) and os.path.getsize(dest_path) > 4096:
+            return dest_path
+    except Exception:
+        if os.path.exists(dest_path):
+            try:
+                os.remove(dest_path)
+            except Exception:
+                pass
+    return None
+
+
 def _discover_invidious_api_hosts():
     hosts = ["https://yt.chocolatemoo53.com"]
     try:
@@ -293,6 +333,9 @@ def _fallback_public_yt_download(vid_id, dest_path):
 def probe_social_video_info(url):
     yt_id = _extract_yt_id(url)
     if yt_id:
+        gh_info = _probe_gh_mirror_video_info(yt_id)
+        if gh_info and (gh_info["duration"] > 0 or gh_info["title"]):
+            return gh_info
         pub_info = _probe_public_yt_info(yt_id)
         if pub_info:
             return {
@@ -327,9 +370,12 @@ def probe_social_video_info(url):
 
 
 def download_social_video_ytdlp(url, dest_path):
-    # For YouTube URLs on cloud datacenter IPs, try fast public Invidious adaptive MP4+M4A mirror FIRST (avoids YouTube datacenter IP bot challenges!)
+    # 1. Try pre-mirrored GitHub Release MP4 cache FIRST (100% reliable on Render HTTPS 443, zero datacenter IP blocks!)
     yt_id = _extract_yt_id(url)
     if yt_id:
+        gh_hit = _download_gh_mirror_video(yt_id, dest_path)
+        if gh_hit:
+            return gh_hit
         fb_first = _fallback_public_yt_download(yt_id, dest_path)
         if fb_first:
             return fb_first
