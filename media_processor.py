@@ -24,6 +24,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,18 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import wave
+
+# Force IPv4 DNS resolution inside IPv4-only Docker containers (Render/Koyeb) so dual-stack hosts with AAAA records never fail with [Errno 101] Network unreachable!
+_ORIG_GETADDRINFO = socket.getaddrinfo
+
+
+def _ipv4_preferred_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    res = _ORIG_GETADDRINFO(host, port, family, type, proto, flags)
+    v4 = [r for r in res if r[0] == socket.AF_INET]
+    return v4 if v4 else res
+
+
+socket.getaddrinfo = _ipv4_preferred_getaddrinfo
 
 # Acquire single-worker lock BEFORE importing NumPy/PIL/Cairo/Pango so queued processes never double RAM!
 _EARLY_LOCK_HANDLE = None
