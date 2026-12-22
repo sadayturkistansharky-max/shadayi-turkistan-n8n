@@ -1534,7 +1534,13 @@ def _analyze_video_via_openrouter(video_path, prompt, openrouter_key, video_dura
                     timeout=240,
                 )
                 del payload
-                resp = json.loads(raw.decode("utf-8"))
+                raw_txt = raw.decode("utf-8", errors="replace")
+                try:
+                    resp = json.loads(raw_txt)
+                except Exception as j_err:
+                    raise RuntimeError(f"OpenRouter non-JSON response: {raw_txt[:240]}") from j_err
+                if "error" in resp:
+                    raise RuntimeError(f"OpenRouter API error: {resp['error']}")
                 txt = resp["choices"][0]["message"]["content"]
                 return clean_json_response(txt)
             except Exception as e:
@@ -2379,6 +2385,8 @@ def tg_upload_multipart(bot_token, method, files_list, fields):
             return json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         return json.loads(e.read().decode("utf-8", errors="replace"))
+    except Exception as net_e:
+        return {"ok": False, "description": str(net_e)}
 
 
 def split_html_chunks(text, max_len=3850):
