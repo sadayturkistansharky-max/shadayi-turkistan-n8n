@@ -58,7 +58,7 @@ if __name__ == "__main__":
         pass
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
 HAS_PANGOCAIRO = False
 try:
@@ -139,9 +139,9 @@ SOCIAL_VIDEO_HOST_RE = re.compile(
 )
 
 EDGE_TTS_MALE_VOICES = {
-    "fa": ("fa-IR-FaridNeural", "+6%"),
-    "ps": ("ps-AF-GulNawazNeural", "+5%"),
-    "ur": ("ur-PK-AsadNeural", "+6%"),
+    "fa": ("fa-IR-FaridNeural", "+0%"),
+    "ps": ("ps-AF-GulNawazNeural", "+0%"),
+    "ur": ("ur-PK-AsadNeural", "+0%"),
 }
 
 
@@ -961,17 +961,17 @@ def clean_text_box_preserve_shape(pil_img, x1, y1, x2, y2, role="main_card"):
         diff_from_bg = np.linalg.norm(roi - bg_field, axis=2)
 
         if bg_lum < 160:
-            glyph_mask = ((lum > local_bg_lum + 18) & (diff_from_bg > 24)) | (diff_from_bg > 54)
-            near_box = (diff_from_bg < 90) | (lum > local_bg_lum + 18)
+            glyph_mask = ((lum > local_bg_lum + 12) & (diff_from_bg > 18)) | (diff_from_bg > 42)
+            near_box = (diff_from_bg < 96) | (lum > local_bg_lum + 12)
         else:
-            glyph_mask = ((lum < local_bg_lum - 18) & (diff_from_bg > 24)) | (diff_from_bg > 54)
-            near_box = (diff_from_bg < 90) | (lum < local_bg_lum - 18)
+            glyph_mask = ((lum < local_bg_lum - 12) & (diff_from_bg > 18)) | (diff_from_bg > 42)
+            near_box = (diff_from_bg < 96) | (lum < local_bg_lum - 12)
 
         valid_zone = np.array(
-            Image.fromarray((near_box.astype(np.uint8) * 255), mode="L").filter(ImageFilter.MaxFilter(5))
+            Image.fromarray((near_box.astype(np.uint8) * 255), mode="L").filter(ImageFilter.MaxFilter(7))
         ) > 0
         dilated = np.array(
-            Image.fromarray((glyph_mask.astype(np.uint8) * 255), mode="L").filter(ImageFilter.MaxFilter(9))
+            Image.fromarray((glyph_mask.astype(np.uint8) * 255), mode="L").filter(ImageFilter.MaxFilter(11))
         ) > 0
 
         paint_mask = dilated & valid_zone
@@ -1931,29 +1931,50 @@ def build_dubbed_audio_wav(speech_segments, lang, total_dur_sec, gemini_key, tmp
     except Exception as batch_err:
         sys.stderr.write(f"[edge-tts batch fallback ({lang})] {batch_err}\n")
 
+    raw_durs = []
+    ready_segs = []
     for idx, seg in enumerate(valid_segs):
         txt = seg.get(lang, "")
         seg_raw = raw_paths[idx]
+        if not (os.path.exists(seg_raw) and os.path.getsize(seg_raw) > 256):
+            if not synthesize_male_anchor_tts(txt, lang, seg_raw, gemini_key=gemini_key):
+                continue
+        rdur = probe_audio_duration(seg_raw)
+        if rdur > 0.05:
+            raw_durs.append(rdur)
+            ready_segs.append((idx, seg, seg_raw, rdur))
+
+    for r_i, (idx, seg, seg_raw, raw_dur) in enumerate(ready_segs):
         seg_wav = os.path.join(tmp_dir, f"tts_{lang}_{idx}.wav")
         try:
-            if not (os.path.exists(seg_raw) and os.path.getsize(seg_raw) > 256):
-                if not synthesize_male_anchor_tts(txt, lang, seg_raw, gemini_key=gemini_key):
-                    continue
-            raw_dur = probe_audio_duration(seg_raw)
-            if raw_dur <= 0.05:
-                continue
-
             cur_start = max(0.0, float(seg.get("start_sec", 0.0)), cursor_sec)
-            if idx + 1 < len(valid_segs):
-                next_st = max(cur_start + 0.8, float(valid_segs[idx + 1].get("start_sec", total_dur_sec)))
-                slot_dur = max(0.8, next_st - cur_start - 0.05)
+            if r_i + 1 < len(ready_segs):
+                next_st = max(cur_start + 0.75, float(ready_segs[r_i + 1][1].get("start_sec", total_dur_sec)))
+                slot_dur = max(0.75, next_st - cur_start - 0.04)
             else:
-                slot_dur = max(1.0, max(total_dur_sec, cur_start + 1.0) - cur_start + 0.8)
+                slot_dur = max(0.9, max(total_dur_sec, cur_start + 0.9) - cur_start - 0.05)
 
-            af_args = []
-            if raw_dur > slot_dur * 1.04:
-                tempo = min(1.38, raw_dur / slot_dur)
-                af_args = ["-af", f"atempo={tempo:.3f}"]
+            rem_raw = sum(x[3] for x in ready_segs[r_i:])
+            rem_budget = max(0.9, max(total_dur_sec - cur_start, slot_dur))
+            global_tempo = rem_raw / rem_budget if rem_budget > 0.2 else 1.0
+            local_tempo = raw_dur / slot_dur if slot_dur > 0.2 else 1.0
+
+            if raw_dur > slot_dur * 1.02 or global_tempo > 1.03:
+                tempo = max(local_tempo, min(1.48, global_tempo))
+            elif raw_dur < slot_dur * 0.85 and global_tempo < 0.96:
+                tempo = max(0.88, min(0.97, max(global_tempo, raw_dur / (slot_dur * 0.94))))
+            else:
+                tempo = 1.0
+
+            tempo = max(0.88, min(1.48, tempo))
+            filter_parts = []
+            if tempo < 0.97 or tempo > 1.02:
+                filter_parts.append(f"atempo={tempo:.3f}")
+            est_dur = raw_dur / tempo
+            fade_out_st = max(0.02, est_dur - 0.015)
+            filter_parts.append("afade=t=in:st=0:d=0.015")
+            filter_parts.append(f"afade=t=out:st={fade_out_st:.3f}:d=0.015")
+            af_args = ["-af", ",".join(filter_parts)]
 
             subprocess.check_call([
                 "ffmpeg", "-y", "-nostdin", "-loglevel", "error",
@@ -2176,14 +2197,15 @@ def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lan
         filters.append(f"drawbox=x={sx1}:y={sy1}:w={sx2 - sx1}:h={sy2 - sy1}:color=0x{hex_col}@1.0:t=fill")
 
     vis_segments = meta.get("visual_segments") or meta.get("segments") or []
-    # STRICT USER RULE:
-    # - Red/solid bottom text-panel clips (`is_true_solid_panel`) and melody/nasheed-only clips (`is_music_only_without_narrator`) are NEVER voice-dubbed!
-    # - All spoken-narration videos (`has_spoken_speech` with a real human speaker/anchor/reporter) ARE voice-dubbed in lively male news-anchor voice!
+    # CORE RULE:
+    # - Voice-dubbed videos (`should_voice_dub == True`) MUST NOT display bottom subtitle text;
+    #   only the uniform top-left crisp logo and SiteTag (`sadaye-turkistansharqi.com/{fa,ps,ur}`) are stamped.
+    # - Red/solid bottom text-panel clips (`is_true_solid_panel`) are never voice-dubbed and render centered translated text.
     is_music_only = bool(meta.get("is_music_only_without_narrator", meta.get("is_music_or_red_panel_clip", False)))
     is_red_or_music = is_true_solid_panel or is_music_only
     should_voice_dub = bool(meta.get("has_spoken_speech")) and (not is_red_or_music)
     speech_segments = (meta.get("speech_segments") or []) if should_voice_dub else []
-    subs_to_draw = vis_segments if (is_true_solid_panel and vis_segments) else (speech_segments if speech_segments else vis_segments)
+    subs_to_draw = vis_segments if (is_true_solid_panel and vis_segments) else ([] if should_voice_dub else vis_segments)
 
     ass_path = os.path.join(tmp_dir, f"subs_{lang}.ass")
     write_ass_subtitle_file(ass_path, subs_to_draw, lang, vw, vh, sub_px, is_tall_panel=is_tall_panel)
@@ -2191,10 +2213,46 @@ def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lan
     filters.append(f"ass='{escaped_ass}'")
 
     base_chain = ",".join(filters) if filters else "null"
-    logo_w = max(76, min(176, int(round(vw * 0.135))))
-    # Place Shadayi Turkistan brand logo cleanly at TOP-RIGHT on ALL videos per user requirement!
-    ov_x = f"W-w-{max(14, int(vw * 0.028))}"
-    ov_y = f"{max(12, int(vh * 0.022))}"
+    need_downscale = (dur_sec > 110 and vw > 480)
+    out_w = 480 if need_downscale else vw
+    out_h = max(2, int(round(vh * 480.0 / float(max(1, vw)))) // 2 * 2) if need_downscale else vh
+
+    orig_lw, orig_lh = 866, 705
+    try:
+        with Image.open(logo_path) as _im_sz:
+            orig_lw, orig_lh = _im_sz.size
+    except Exception:
+        pass
+    lx1, ly1, lx2, ly2 = get_fixed_top_left_logo_rect(out_w, out_h, orig_lw, orig_lh)
+    target_w = max(16, lx2 - lx1)
+    target_h = max(16, ly2 - ly1)
+
+    crisp_logo_path = os.path.join(tmp_dir, f"crisp_logo_{lang}.png")
+    overlay_logo_input = logo_path
+    try:
+        with Image.open(logo_path).convert("RGBA") as _raw_logo:
+            _l_resized = _raw_logo.resize((target_w, target_h), Image.Resampling.LANCZOS)
+            _r, _g, _b, _a = _l_resized.split()
+            _rgb = Image.merge("RGB", (_r, _g, _b))
+            _rgb = _rgb.filter(ImageFilter.UnsharpMask(radius=1.1, percent=155, threshold=2))
+            _rgb = ImageEnhance.Contrast(_rgb).enhance(1.08)
+            _l_sharp = Image.merge("RGBA", (*_rgb.split(), _a))
+
+            # Subtle dark contrast halo/shadow so the logo stays vivid on bright/white video frames
+            _pad = 4
+            _canvas = Image.new("RGBA", (target_w + _pad * 2, target_h + _pad * 2), (0, 0, 0, 0))
+            _shadow_alpha = _a.point(lambda p: int(p * 0.55))
+            _shadow = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 255))
+            _shadow.putalpha(_shadow_alpha)
+            _canvas.paste(_shadow, (_pad + 1, _pad + 2), _shadow)
+            _canvas = _canvas.filter(ImageFilter.GaussianBlur(radius=1.8))
+            _canvas.paste(_l_sharp, (_pad, _pad), _l_sharp)
+            _canvas.save(crisp_logo_path, "PNG")
+            overlay_logo_input = crisp_logo_path
+            lx1 = max(4, lx1 - _pad)
+            ly1 = max(4, ly1 - _pad)
+    except Exception:
+        overlay_logo_input = logo_path
 
     graph_parts = [f"[0:v]{base_chain}[vcur0]"]
     cur_label = "vcur0"
@@ -2221,11 +2279,15 @@ def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lan
                 cur_label = nxt_label
                 step_idx += 1
 
-    graph_parts.append(f"[1:v]scale={logo_w}:-1[vlogo]")
-    if dur_sec > 110 and vw > 480:
-        graph_parts.append(f"[{cur_label}][vlogo]overlay={ov_x}:{ov_y},scale=480:-2[vout]")
+    if need_downscale:
+        graph_parts.append(f"[{cur_label}]scale=480:-2[vscaled]")
+        cur_label = "vscaled"
+
+    if overlay_logo_input == crisp_logo_path:
+        graph_parts.append("[1:v]format=rgba[vlogo]")
     else:
-        graph_parts.append(f"[{cur_label}][vlogo]overlay={ov_x}:{ov_y}[vout]")
+        graph_parts.append(f"[1:v]scale={target_w}:-1,format=rgba[vlogo]")
+    graph_parts.append(f"[{cur_label}][vlogo]overlay={lx1}:{ly1}:format=auto[vout]")
 
     # Synthesize male news-anchor voiceover dubbing ONLY for spoken-narration videos (never for melody/nasheed or red-panel text clips)!
     dub_wav = None
@@ -2261,7 +2323,7 @@ def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lan
         "ffmpeg", "-y", "-nostdin", "-loglevel", "error",
         "-threads", "1",
         "-i", video_path,
-        "-i", logo_path,
+        "-i", overlay_logo_input,
         *extra_inputs,
         "-filter_complex", filter_complex,
         "-map", "[vout]",
@@ -2280,6 +2342,11 @@ def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lan
         if dub_wav and os.path.exists(dub_wav):
             try:
                 os.remove(dub_wav)
+            except Exception:
+                pass
+        if os.path.exists(crisp_logo_path):
+            try:
+                os.remove(crisp_logo_path)
             except Exception:
                 pass
 
