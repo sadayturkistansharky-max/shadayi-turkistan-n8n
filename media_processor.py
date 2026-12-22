@@ -1479,19 +1479,19 @@ def _analyze_video_via_openrouter(video_path, prompt, openrouter_key, video_dura
     proxy_mp4 = os.path.join(work_dir, f"or_proxy_{int(time.time() * 1000)}.mp4")
     b64_vid = None
     try:
-        if video_duration > 240:
-            vf_arg, crf_val, ab_val = "scale=288:-2,fps=1", "35", "20k"
-        elif video_duration > 75:
-            vf_arg, crf_val, ab_val = "scale=320:-2,fps=1.5", "34", "24k"
+        if video_duration > 180:
+            vf_arg, crf_val, ab_val, x264_params = "scale=256:-2,fps=1", "35", "20k", "rc-lookahead=4:ref=1:bframes=0"
+        elif video_duration > 70:
+            vf_arg, crf_val, ab_val, x264_params = "scale=304:-2,fps=1.2", "34", "24k", "rc-lookahead=4:ref=1:bframes=0"
         else:
-            vf_arg, crf_val, ab_val = "scale=360:-2,fps=2", "32", "32k"
+            vf_arg, crf_val, ab_val, x264_params = "scale=360:-2,fps=2", "32", "32k", "rc-lookahead=4:ref=1:bframes=0"
 
         subprocess.check_call([
             "ffmpeg", "-y", "-nostdin", "-loglevel", "error",
             "-threads", "1",
             "-i", video_path,
             "-vf", vf_arg,
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", crf_val, "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", "ultrafast", "-x264-params", x264_params, "-crf", crf_val, "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-ar", "16000", "-ac", "1", "-b:a", ab_val,
             "-movflags", "+faststart",
             proxy_mp4,
@@ -2268,6 +2268,7 @@ def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lan
         *audio_map_args,
         "-c:v", "libx264",
         "-preset", "ultrafast",
+        "-x264-params", "rc-lookahead=4:ref=1:bframes=0",
         *rate_args,
         "-pix_fmt", "yuv420p",
         "-movflags", "+faststart",
