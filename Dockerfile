@@ -11,6 +11,7 @@ RUN apk add --no-cache \
     py3-gobject3 \
     pango \
     ffmpeg \
+    curl \
     font-noto-arabic \
     font-noto && \
     pip3 install --no-cache-dir --break-system-packages --upgrade "yt-dlp[default]" edge-tts
