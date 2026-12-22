@@ -2222,8 +2222,8 @@ def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lan
                 step_idx += 1
 
     graph_parts.append(f"[1:v]scale={logo_w}:-1[vlogo]")
-    if dur_sec > 600 and vw > 640:
-        graph_parts.append(f"[{cur_label}][vlogo]overlay={ov_x}:{ov_y},scale=640:-2[vout]")
+    if dur_sec > 110 and vw > 480:
+        graph_parts.append(f"[{cur_label}][vlogo]overlay={ov_x}:{ov_y},scale=480:-2[vout]")
     else:
         graph_parts.append(f"[{cur_label}][vlogo]overlay={ov_x}:{ov_y}[vout]")
 
