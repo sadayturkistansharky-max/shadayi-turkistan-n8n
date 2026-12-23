@@ -1458,7 +1458,7 @@ All bounding boxes MUST be integer coordinates [ymin, xmin, ymax, xmax] scaled f
    - If "has_permanent_bottom_panel" is true: give [ymin, 0, 1000, 1000] covering 100% of that permanent solid red/colored bottom block from its exact top border to the bottom edge (ymin MUST be >= 440).
    - If "has_permanent_bottom_panel" is false: give a compact lower-third subtitle zone [760, 40, 930, 960] (NEVER output a tall box covering the upper/middle video screen!).
 6. "subtitle_bg_hex": Hex background color of the permanent bottom panel if present (e.g. "#BC0B10"), else "#111827".
-7. "visual_segments": If "has_permanent_bottom_panel" is true (or there are burned-in headline banners without spoken narration), read and translate ALL written text displayed on screen across the video timeline into eloquent, natural broadcast Persian/Dari (fa), Pashto (ps), and Urdu (ur) with exact start_sec and end_sec timestamps! (If one static headline stays on the red panel for the entire video, give one segment from 0.0 to {max(3.0, video_duration):.1f}).
+7. "visual_segments": If "has_permanent_bottom_panel" is true (or there are burned-in headline banners without spoken narration), read and translate ALL written text displayed inside that bottom banner across the video timeline into eloquent, natural broadcast Persian/Dari (fa), Pashto (ps), and Urdu (ur) with strictly NON-OVERLAPPING start_sec < end_sec timestamps! (If one static headline stays on the red panel for the entire video, give ONE single segment from 0.0 to {max(3.0, video_duration):.1f}; never emit two segments with overlapping time ranges or duplicate mid-screen floating labels).
 8. "is_music_only_without_narrator": Set true ONLY if there is NO human narrator, news anchor, reporter, or speaker talking in the video (i.e. the audio from start to finish is purely melody, nasheed, song, instrumental music, chanting, or ambient background noise). IMPORTANT: If a human anchor, reporter, or speaker delivers spoken news or dialogue anywhere in the video (even if there is brief intro/background music), you MUST set "is_music_only_without_narrator": false!
 9. "has_spoken_speech": Listen carefully to the audio track!
    - If "has_permanent_bottom_panel" is true OR "is_music_only_without_narrator" is true: set "has_spoken_speech": false and "speech_segments": [] (do NOT voice-dub red-panel text clips or melody-only clips!).
@@ -2170,13 +2170,43 @@ Dialogue: 1,0:00:00.00,9:59:59.00,SiteTag,,0,0,0,,{short_site}
 """
     lines = [header]
     pos_tag = f"{{\\an5\\pos({center_x},{center_y})}}" if is_tall_panel else ""
-    for seg in segments:
+
+    # Strictly normalize segments so two Dialogue events NEVER overlap in time (prevents stacked/double text!)
+    cleaned = []
+    for seg in (segments or []):
         raw_txt = (seg.get(lang) or "").strip()
         if not raw_txt:
             continue
+        s = max(0.0, float(seg.get("start_sec", 0.0)))
+        e = max(s + 0.6, float(seg.get("end_sec", s + 3.0)))
+        cleaned.append({"start_sec": s, "end_sec": e, "text": raw_txt})
+
+    cleaned.sort(key=lambda x: (x["start_sec"], -(x["end_sec"] - x["start_sec"])))
+    norm_segs = []
+    for cur in cleaned:
+        if not norm_segs:
+            norm_segs.append(cur)
+            continue
+        prev = norm_segs[-1]
+        if cur["text"] == prev["text"] and cur["start_sec"] <= prev["end_sec"] + 0.3:
+            prev["end_sec"] = max(prev["end_sec"], cur["end_sec"])
+            continue
+        if cur["start_sec"] < prev["start_sec"] + 1.0:
+            # Same timestamp window: keep the richer/longer headline only so two texts never stack!
+            if len(cur["text"]) > len(prev["text"]):
+                prev["text"] = cur["text"]
+                prev["end_sec"] = max(prev["end_sec"], cur["end_sec"])
+            continue
+        if cur["start_sec"] < prev["end_sec"]:
+            prev["end_sec"] = max(prev["start_sec"] + 0.8, cur["start_sec"] - 0.05)
+        if cur["end_sec"] > cur["start_sec"] + 0.4:
+            norm_segs.append(cur)
+
+    for seg in norm_segs:
+        raw_txt = seg["text"]
         seg_fs, txt = _compute_adaptive_video_font_and_wrap(raw_txt, box_w, avail_h, margin_lr, is_tall_panel)
-        st = fmt_ass_time(seg.get("start_sec", 0))
-        en = fmt_ass_time(max(float(seg.get("start_sec", 0)) + 0.5, float(seg.get("end_sec", 3))))
+        st = fmt_ass_time(seg["start_sec"])
+        en = fmt_ass_time(max(seg["start_sec"] + 0.5, seg["end_sec"]))
         rtl_fixed = "\\N".join(f"\u200f{ln}\u200f" for ln in txt.split("\\N") if ln)
         lines.append(f"Dialogue: 0,{st},{en},Default,,0,0,0,,{pos_tag}{{\\fs{seg_fs}}}{rtl_fixed}")
 
