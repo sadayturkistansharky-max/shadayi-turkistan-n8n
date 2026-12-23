@@ -552,26 +552,50 @@ def _call_single_openrouter_vision(model, b64, mime_type, prompt, openrouter_key
     return clean_json_response(txt)
 
 
+def parse_gemini_keys(gemini_key=None, gemini_keys=None):
+    """Parse one or more Google AI Studio API keys (list or comma/whitespace-separated string) preserving order."""
+    raw_items = []
+    if isinstance(gemini_keys, (list, tuple)):
+        raw_items.extend(gemini_keys)
+    elif isinstance(gemini_keys, str) and gemini_keys.strip():
+        raw_items.append(gemini_keys)
+    if isinstance(gemini_key, (list, tuple)):
+        raw_items.extend(gemini_key)
+    elif isinstance(gemini_key, str) and gemini_key.strip():
+        raw_items.append(gemini_key)
+
+    keys = []
+    seen = set()
+    for item in raw_items:
+        for part in re.split(r"[\s,;]+", str(item or "").strip()):
+            part = part.strip()
+            if part and part not in seen:
+                seen.add(part)
+                keys.append(part)
+    return keys
+
+
 def _invoke_vision_json(b64, mime_type, prompt, gemini_key, gemini_model, openrouter_key, timeout=85):
     """
-    Steady gemini-4-hydrogen routing:
-      1. Google AI Studio -> gemini-4-hydrogen
-      2. If Google AI Studio is rate-limited/overloaded -> OpenRouter -> google/gemini-4-hydrogen
+    Multi-key steady gemini-4-hydrogen routing:
+      1. Google AI Studio Key 1 -> Key 2 -> ... -> gemini-4-hydrogen
+      2. If ALL Google AI Studio keys are rate-limited/overloaded -> OpenRouter -> google/gemini-4-hydrogen
       3. Emergency backup chain only if both gemini-4-hydrogen endpoints fail simultaneously.
     """
     errors = []
+    gkeys = parse_gemini_keys(gemini_key)
 
-    # 1. Primary steady model on Google AI Studio: gemini-4-hydrogen (retry once on brief 503 spike; full 85s timeout so long runs finish on Google!)
-    if gemini_key:
+    # 1. Primary steady model on Google AI Studio across all configured keys
+    for k_idx, gk in enumerate(gkeys):
         for attempt in range(2):
             try:
-                return _call_single_gemini_vision("gemini-4-hydrogen", b64, mime_type, prompt, gemini_key, timeout=timeout)
+                return _call_single_gemini_vision("gemini-4-hydrogen", b64, mime_type, prompt, gk, timeout=timeout)
             except Exception as e:
                 err_s = str(e)
                 if attempt == 0 and "503" in err_s:
                     time.sleep(2.5)
                     continue
-                errors.append(f"gemini(gemini-4-hydrogen): {e}")
+                errors.append(f"gemini#k{k_idx + 1}(gemini-4-hydrogen): {e}")
                 break
 
     # 2. Immediate steady failover to OpenRouter: google/gemini-4-hydrogen
@@ -581,7 +605,7 @@ def _invoke_vision_json(b64, mime_type, prompt, gemini_key, gemini_model, openro
         except Exception as e:
             errors.append(f"openrouter(google/gemini-4-hydrogen): {e}")
 
-    # 3. Emergency safety backups (only if both gemini-4-hydrogen endpoints are down)
+    # 3. Emergency safety backups (only if all primary endpoints are down)
     if openrouter_key:
         for model in PRIMARY_OPENROUTER_VISION_MODELS[1:]:
             try:
@@ -589,12 +613,12 @@ def _invoke_vision_json(b64, mime_type, prompt, gemini_key, gemini_model, openro
             except Exception as e:
                 errors.append(f"openrouter({model}): {e}")
 
-    if gemini_key:
+    for k_idx, gk in enumerate(gkeys):
         for model in PRIMARY_GEMINI_MODELS[1:]:
             try:
-                return _call_single_gemini_vision(model, b64, mime_type, prompt, gemini_key, timeout=timeout)
+                return _call_single_gemini_vision(model, b64, mime_type, prompt, gk, timeout=timeout)
             except Exception as e:
-                errors.append(f"gemini({model}): {e}")
+                errors.append(f"gemini#k{k_idx + 1}({model}): {e}")
 
     raise RuntimeError("Vision analysis failed: " + " | ".join(errors))
 
@@ -1560,10 +1584,12 @@ def _analyze_video_via_openrouter(video_path, prompt, openrouter_key, video_dura
 def gemini_upload_and_analyze_video(video_path, gemini_key, gemini_model, openrouter_key="", article_hint="", need_caption=False, video_duration=0.0, tmp_dir=""):
     prompt = _build_video_analysis_prompt(video_duration, article_hint=article_hint, need_caption=need_caption)
     google_err = None
+    gkeys = parse_gemini_keys(gemini_key)
 
-    # 1. ALWAYS try Google AI Studio (gemini-4-hydrogen) FIRST!
-    if gemini_key:
+    # 1. ALWAYS try Google AI Studio keys in order (Key 1 -> Key 2 -> ...) FIRST!
+    for k_idx, gk in enumerate(gkeys):
         file_name = None
+        key_err = None
         try:
             file_size = os.path.getsize(video_path)
             init_headers = {
@@ -1575,7 +1601,7 @@ def gemini_upload_and_analyze_video(video_path, gemini_key, gemini_model, openro
             }
             init_body = json.dumps({"file": {"display_name": "news_clip.mp4"}}).encode("utf-8")
             req = urllib.request.Request(
-                f"https://generativelanguage.googleapis.com/upload/v1beta/files?key={urllib.parse.quote(gemini_key)}",
+                f"https://generativelanguage.googleapis.com/upload/v1beta/files?key={urllib.parse.quote(gk)}",
                 data=init_body,
                 headers=init_headers,
                 method="POST",
@@ -1618,7 +1644,7 @@ def gemini_upload_and_analyze_video(video_path, gemini_key, gemini_model, openro
             file_uri = file_info.get("uri")
             for _ in range(35):
                 _, _, st_raw = http_request(
-                    f"https://generativelanguage.googleapis.com/v1beta/{file_name}?key={urllib.parse.quote(gemini_key)}",
+                    f"https://generativelanguage.googleapis.com/v1beta/{file_name}?key={urllib.parse.quote(gk)}",
                     timeout=20,
                 )
                 st_obj = json.loads(st_raw.decode("utf-8"))
@@ -1645,7 +1671,7 @@ def gemini_upload_and_analyze_video(video_path, gemini_key, gemini_model, openro
                         }).encode("utf-8")
 
                         _, _, gen_raw = http_request(
-                            f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(model)}:generateContent?key={urllib.parse.quote(gemini_key)}",
+                            f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(model)}:generateContent?key={urllib.parse.quote(gk)}",
                             method="POST",
                             headers={"Content-Type": "application/json"},
                             data=gen_payload,
@@ -1655,31 +1681,32 @@ def gemini_upload_and_analyze_video(video_path, gemini_key, gemini_model, openro
                         txt = "".join(p.get("text", "") for p in gen_obj["candidates"][0]["content"]["parts"])
                         return clean_json_response(txt)
                     except Exception as e:
+                        key_err = e
                         google_err = e
                         err_s = str(e)
-                        sys.stderr.write(f"[gemini-video ({model}) warning] {err_s}\n")
+                        sys.stderr.write(f"[gemini-video k{k_idx + 1} ({model}) warning] {err_s}\n")
                         if attempt == 0 and ("503" in err_s or "timed out" in err_s.lower()):
                             time.sleep(2.5)
                             continue
                         break
-                # If Google AI Studio key is temporarily rate-limited (429) and OpenRouter is available, jump immediately to OpenRouter!
-                if google_err and "429" in str(google_err) and openrouter_key:
+                # If this Google key hit 429/rate-limit, stop trying models on this key and immediately switch to the next Google key (or OpenRouter if none left)!
+                if key_err and "429" in str(key_err):
                     break
         except Exception as g_exc:
             google_err = g_exc
-            sys.stderr.write(f"[gemini-video upload/init warning] {g_exc}\n")
+            sys.stderr.write(f"[gemini-video k{k_idx + 1} upload/init warning] {g_exc}\n")
         finally:
             if file_name:
                 try:
                     http_request(
-                        f"https://generativelanguage.googleapis.com/v1beta/{file_name}?key={urllib.parse.quote(gemini_key)}",
+                        f"https://generativelanguage.googleapis.com/v1beta/{file_name}?key={urllib.parse.quote(gk)}",
                         method="DELETE",
                         timeout=15,
                     )
                 except Exception:
                     pass
 
-    # 2. Temporary failover to OpenRouter (google/gemini-4-hydrogen) when Google AI Studio is busy/429!
+    # 2. Temporary failover to OpenRouter (google/gemini-4-hydrogen) ONLY when ALL Google AI Studio keys are busy/429!
     if openrouter_key:
         return _analyze_video_via_openrouter(video_path, prompt, openrouter_key, video_duration=video_duration, tmp_dir=tmp_dir)
 
@@ -1853,7 +1880,7 @@ def synthesize_male_anchor_tts(text, lang, out_audio_path, gemini_key=""):
     except Exception as edge_err:
         sys.stderr.write(f"[edge-tts fallback ({lang})] {edge_err}\n")
 
-    if gemini_key:
+    for gk in parse_gemini_keys(gemini_key):
         for tm in ("gemini-2.5-flash-preview-tts", "gemini-3.8-flash-tts"):
             try:
                 payload = json.dumps({
@@ -1864,7 +1891,7 @@ def synthesize_male_anchor_tts(text, lang, out_audio_path, gemini_key=""):
                     },
                 }).encode("utf-8")
                 _, _, raw = http_request(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{tm}:generateContent?key={urllib.parse.quote(gemini_key)}",
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{tm}:generateContent?key={urllib.parse.quote(gk)}",
                     method="POST",
                     headers={"Content-Type": "application/json"},
                     data=payload,
@@ -2650,7 +2677,15 @@ def run_job(job_path):
         job = json.load(f)
 
     bot_token = job["bot_token"]
-    gemini_key = job.get("gemini_key", "")
+    _gkeys = parse_gemini_keys(
+        job.get("gemini_key", ""),
+        job.get("gemini_keys") or [
+            os.environ.get("GEMINI_API_KEY", ""),
+            os.environ.get("GEMINI_API_KEY_2", ""),
+            os.environ.get("GEMINI_API_KEY_3", ""),
+        ],
+    )
+    gemini_key = ",".join(_gkeys)
     gemini_model = job.get("gemini_model", "gemini-3.5-flash")
     openrouter_key = job.get("openrouter_key", "")
     logo_path = job.get("logo_path") or DEFAULT_LOGO_PATH
