@@ -184,7 +184,7 @@ function startBackgroundLoops() {
   if (webhookBase) {
     setInterval(() => {
       fetch(`${webhookBase}healthz`).catch(() => {});
-    }, 480 * 1000);
+    }, 120 * 1000);
   }
 }
 
