@@ -1461,8 +1461,8 @@ All bounding boxes MUST be integer coordinates [ymin, xmin, ymax, xmax] scaled f
 7. "visual_segments": If "has_permanent_bottom_panel" is true (or there are burned-in headline banners without spoken narration), read and translate ALL written text displayed inside that bottom banner across the video timeline into eloquent, natural broadcast Persian/Dari (fa), Pashto (ps), and Urdu (ur) with strictly NON-OVERLAPPING start_sec < end_sec timestamps! (If one static headline stays on the red panel for the entire video, give ONE single segment from 0.0 to {max(3.0, video_duration):.1f}; never emit two segments with overlapping time ranges or duplicate mid-screen floating labels).
 8. "is_music_only_without_narrator": Set true ONLY if there is NO human narrator, news anchor, reporter, or speaker talking in the video (i.e. the audio from start to finish is purely melody, nasheed, song, instrumental music, chanting, or ambient background noise). IMPORTANT: If a human anchor, reporter, or speaker delivers spoken news or dialogue anywhere in the video (even if there is brief intro/background music), you MUST set "is_music_only_without_narrator": false!
 9. "has_spoken_speech": Listen carefully to the audio track!
-   - If "has_permanent_bottom_panel" is true OR "is_music_only_without_narrator" is true: set "has_spoken_speech": false and "speech_segments": [] (do NOT voice-dub red-panel text clips or melody-only clips!).
-   - Otherwise, whenever a human narrator, presenter, reporter, or interviewee speaks in ANY language (Arabic, Uyghur, Turkish, Chinese, English, etc.), you MUST set "has_spoken_speech": true!
+   - Whenever a human narrator, presenter, reporter, guest, or interviewee speaks in ANY language (Arabic, Uyghur, Turkish, Chinese, English, etc.) — EVEN IF "has_permanent_bottom_panel" is true (for example, a talk-show or interview video with a red headline banner at the bottom) — you MUST set "has_spoken_speech": true and generate full "speech_segments"!
+   - ONLY when "is_music_only_without_narrator" is true (meaning NO human speaking/interview/dialogue anywhere, purely melody/nasheed/instrumental + red-panel text) should you set "has_spoken_speech": false and "speech_segments": [].
 10. "speech_segments":
    - When "has_spoken_speech" is true: transcribe and translate 100% of EVERYTHING spoken in the video from 0.0s to {video_duration:.1f}s into lively, fluent, natural spoken TV news-anchor sentences in Persian/Dari (fa), Pashto (ps), and Urdu (ur) with exact start_sec and end_sec timestamps so a male news anchor can voice-dub the entire video smoothly in sync!
    - Keep each segment 4 to 14 seconds long following natural sentence boundaries, covering the full video duration without skipping any report!
@@ -2259,8 +2259,7 @@ def render_localized_video_single_lang(video_path, out_mp4, logo_path, meta, lan
     #   only the uniform top-left crisp logo and SiteTag (`sadaye-turkistansharqi.com/{fa,ps,ur}`) are stamped.
     # - Red/solid bottom text-panel clips (`is_true_solid_panel`) are never voice-dubbed and render centered translated text.
     is_music_only = bool(meta.get("is_music_only_without_narrator", meta.get("is_music_or_red_panel_clip", False)))
-    is_red_or_music = is_true_solid_panel or is_music_only
-    should_voice_dub = bool(meta.get("has_spoken_speech")) and (not is_red_or_music)
+    should_voice_dub = bool(meta.get("has_spoken_speech")) and (not is_music_only)
     speech_segments = (meta.get("speech_segments") or []) if should_voice_dub else []
     subs_to_draw = vis_segments if (is_true_solid_panel and vis_segments) else ([] if should_voice_dub else vis_segments)
 
